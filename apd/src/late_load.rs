@@ -10,14 +10,31 @@ use std::process::Command;
 
 use crate::{insmod, sepolicy};
 
-/// Parse a Kernel Module Interface (KMI) name like `android14-5.15` from a
-/// kernel release string, e.g. `5.15.123-android14-4-g12345678-abcd1234`.
+/// Parse a Kernel Module Interface (KMI) name from a kernel release string.
+///
+/// GKI kernels carry an `androidN` token: `5.15.123-android14-4-g12345678-abcd`
+/// becomes `android14-5.15`. Vendor 32-bit kernels (the XTC watches) do not:
+/// `4.9.193-perf` / `5.4.210-perf` carry no android tag, so the old regex returned
+/// None and `late-load` refused to run on exactly the devices this port targets.
+/// For those, fall back to the architecture the kernel reports plus major.minor,
+/// e.g. `armv7-5.4` -- the name a module shipped for that kernel is stored under.
 fn parse_kmi(release: &str) -> Option<String> {
-    let re = Regex::new(r"(.* )?(\d+\.\d+)(\S+)?(android\d+)(.*)").ok()?;
+    if let Ok(re) = Regex::new(r"(.* )?(\d+\.\d+)(\S+)?(android\d+)(.*)") {
+        if let Some(caps) = re.captures(release) {
+            if let (Some(kernel), Some(android)) = (caps.get(2), caps.get(4)) {
+                return Some(format!("{}-{}", android.as_str(), kernel.as_str()));
+            }
+        }
+    }
+
+    // Vendor kernel: take "<major>.<minor>" from the release and pair it with the
+    // word size, which is what decides the module's ELF class.
+    let re = Regex::new(r"^(\d+)\.(\d+)").ok()?;
     let caps = re.captures(release)?;
-    let kernel = caps.get(2)?.as_str();
-    let android = caps.get(4)?.as_str();
-    Some(format!("{android}-{kernel}"))
+    let major = caps.get(1)?.as_str();
+    let minor = caps.get(2)?.as_str();
+    let arch = if cfg!(target_pointer_width = "64") { "arm64" } else { "armv7" };
+    Some(format!("{arch}-{major}.{minor}"))
 }
 
 fn kernel_release() -> Option<String> {

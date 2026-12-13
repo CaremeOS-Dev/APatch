@@ -272,6 +272,69 @@ where
     result
 }
 
+/// `apd ksym-check <module>` - report which of a module's undefined symbols this
+/// kernel actually has, without loading anything.
+///
+/// Why this exists: a module with an unresolvable symbol fails init_module with
+/// "Unknown symbol <name>", and that name only appears in the kernel log -- which on
+/// this device is a stub. Checking the symbol names against /proc/kallsyms first turns
+/// a failed load into a list of exactly what is missing, and it is read-only, so it is
+/// safe to run before anything is installed.
+pub fn ksym_check(module: &Path) -> Result<()> {
+    let module = module
+        .canonicalize()
+        .with_context(|| format!("resolve module path failed: {}", module.display()))?;
+    let data = fs::read(&module).with_context(|| format!("read module failed: {}", module.display()))?;
+    let elf = Elf::parse(&data).context("parse ELF failed")?;
+
+    let mut wanted: Vec<String> = Vec::new();
+    for (index, sym) in elf.syms.iter().enumerate() {
+        if index == 0 || sym.st_shndx != section_header::SHN_UNDEF as usize {
+            continue;
+        }
+        if let Some(name) = elf.strtab.get_at(sym.st_name) {
+            wanted.push(name.to_owned());
+        }
+    }
+    wanted.sort();
+    wanted.dedup();
+
+    println!(
+        "{}: {} undefined symbols",
+        module.display(),
+        wanted.len()
+    );
+    if wanted.is_empty() {
+        return Ok(());
+    }
+
+    let kernel = kernel_symbols().context("read /proc/kallsyms failed")?;
+    let have: std::collections::HashSet<&str> = kernel.iter().map(|(n, _)| n.as_str()).collect();
+    println!("kernel exposes {} symbols", have.len());
+
+    let mut missing = Vec::new();
+    for name in &wanted {
+        if !have.contains(name.as_str()) {
+            missing.push(name.clone());
+        }
+    }
+
+    if missing.is_empty() {
+        println!("all {} symbols present: the module can be relocated and loaded", wanted.len());
+        return Ok(());
+    }
+
+    println!(
+        "MISSING {} / {} symbols -- init_module would fail with \"Unknown symbol\":",
+        missing.len(),
+        wanted.len()
+    );
+    for name in &missing {
+        println!("  {name}");
+    }
+    anyhow::bail!("{} unresolvable symbol(s)", missing.len())
+}
+
 /// `apd insmod <module> [params...]` - load a kernel module without version check.
 pub fn insmod(module: &Path, params: &[String]) -> Result<()> {
     let module = module

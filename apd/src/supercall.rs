@@ -187,7 +187,7 @@ fn dump_manager_state() {
 ///
 /// Hence --uid/--package: the call is issued after dropping to the manager's uid.
 pub fn kp_hello(key: &str, uid: Option<u32>, package: Option<&str>) -> anyhow::Result<()> {
-    use anyhow::{bail, Context, Result};
+    use anyhow::{bail, Context};
 
     let ckey = CString::new(key).context("superkey contains a NUL byte")?;
 

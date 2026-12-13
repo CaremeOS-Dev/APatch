@@ -66,6 +66,12 @@ enum Commands {
         package: Option<String>,
     },
 
+    /// Report which of a module's undefined symbols this kernel lacks (read-only)
+    KsymCheck {
+        /// kernel module path
+        module: PathBuf,
+    },
+
     /// Emulate system reboot (keep runtime-loaded modules active)
     SoftReboot,
 
@@ -280,6 +286,7 @@ pub fn run() -> Result<()> {
 
         Commands::Insmod { module, params } => insmod::insmod(&module, &params),
     Commands::KpHello { key, uid, package } => supercall::kp_hello(&key, uid, package.as_deref()),
+    Commands::KsymCheck { module } => insmod::ksym_check(&module),
 
         Commands::SoftReboot => event::soft_reboot(cli.superkey),
 

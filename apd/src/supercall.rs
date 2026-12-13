@@ -34,6 +34,7 @@ const SUPERCALL_KSTORAGE_READ: c_long = 0x1042;
 const SUPERCALL_SU_GRANT_UID: c_long = 0x1100;
 const SUPERCALL_SU_REVOKE_UID: c_long = 0x1101;
 const SUPERCALL_SU_NUMS: c_long = 0x1102;
+const SUPERCALL_HELLO: c_long = 0x1000;
 const SUPERCALL_SU_LIST: c_long = 0x1103;
 const SUPERCALL_SU_RESET_PATH: c_long = 0x1111;
 const SUPERCALL_SU_GET_SAFEMODE: c_long = 0x1112;
@@ -103,6 +104,58 @@ fn sc_su_revoke_uid(key: &CStr, uid: uid_t) -> c_long {
             uid,
         ) as c_long
     }
+}
+
+/// Ask the kernel whether the supercall channel is alive, and report what it answered.
+///
+/// This is the bring-up check for jailbreak mode: loading the module only proves the
+/// loader accepted the ELF. The channel is a separate thing -- an entry in
+/// sys_call_table patched to our handler -- and it can fail on its own (wrong slot,
+/// authentication rejected, table not writable). `SUPERCALL_HELLO` returns a fixed
+/// magic when the request is authenticated, so the answer distinguishes "the hook is
+/// in place and accepted our key" from "no hook" (-ENOSYS) and "hook present, key
+/// rejected" (-EPERM).
+pub fn kp_hello(key: &str) -> anyhow::Result<()> {
+    use anyhow::{bail, Context, Result};
+
+    let ckey = CString::new(key).context("superkey contains a NUL byte")?;
+    if ckey.to_bytes().is_empty() {
+        bail!("superkey is empty");
+    }
+
+    let ret = unsafe {
+        syscall(
+            __NR_SUPERCALL,
+            ckey.as_ptr(),
+            ver_and_cmd(SUPERCALL_HELLO),
+            0 as c_long,
+        ) as c_long
+    };
+
+    const SUPERCALL_HELLO_MAGIC: c_long = 0x11581158;
+
+    if ret == SUPERCALL_HELLO_MAGIC {
+        println!("supercall channel OK: HELLO answered 0x{ret:x} (slot {__NR_SUPERCALL})");
+        return Ok(());
+    }
+
+    // -ENOSYS here means syscall slot __NR_SUPERCALL is still the kernel's own entry,
+    // i.e. nothing is hooked: either the module is not loaded, or the hook was
+    // installed on a different number.
+    let hint = match ret {
+        0 => "returned 0: the syscall exists but our handler did not run",
+        r if r == -(libc::ENOSYS as c_long) => {
+            "returned -ENOSYS: slot is the kernel's own entry, the supercall hook is not installed"
+        }
+        r if r == -(libc::EPERM as c_long) => {
+            "returned -EPERM: hook is installed but rejected the caller/key (not the trusted manager, wrong superkey)"
+        }
+        r if r == -(libc::EFAULT as c_long) => {
+            "returned -EFAULT: hook ran but could not read the key from userspace"
+        }
+        _ => "unexpected answer",
+    };
+    bail!("supercall channel NOT working: ret={ret} ({ret:#x}) - {hint}")
 }
 
 fn sc_su_grant_uid(key: &CStr, profile: &SuProfile) -> c_long {

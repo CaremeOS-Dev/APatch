@@ -51,6 +51,13 @@ enum Commands {
         params: Vec<String>,
     },
 
+    /// Check that the KernelPatch supercall channel answers (jailbreak bring-up)
+    KpHello {
+        /// superkey the kernel was built with
+        #[arg(long)]
+        key: String,
+    },
+
     /// Emulate system reboot (keep runtime-loaded modules active)
     SoftReboot,
 
@@ -264,6 +271,7 @@ pub fn run() -> Result<()> {
         Commands::UidListener => event::start_uid_listener(),
 
         Commands::Insmod { module, params } => insmod::insmod(&module, &params),
+    Commands::KpHello { key } => supercall::kp_hello(&key),
 
         Commands::SoftReboot => event::soft_reboot(cli.superkey),
 

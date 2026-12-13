@@ -9,6 +9,7 @@
 
 use anyhow::{Context, Result};
 use goblin::elf::{Elf, section_header, sym::Sym};
+use libc::c_long;
 use scroll::{Pwrite, ctx::SizeWith};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
@@ -117,6 +118,74 @@ pub fn load_module(data: &[u8], params: &CStr) -> Result<()> {
     Ok(())
 }
 
+/* finit_module(2) takes flags, and the kernel honours two of them:
+ * MODULE_INIT_IGNORE_MODVERSIONS and MODULE_INIT_IGNORE_VERMAGIC. They exist for
+ * exactly this case -- a module built outside the kernel's own kbuild, so it has no
+ * __versions section and no way to know the right vermagic.
+ *
+ * This matters because the XTC kernels are CONFIG_MODVERSIONS=y with
+ * CONFIG_MODULE_FORCE_LOAD=n: without those flags, check_version() falls through to
+ * try_to_force_load(), which returns -ENOEXEC when FORCE_LOAD is off. That is the
+ * "Exec format error (os error 8)" apd reports on a module whose ELF is perfectly
+ * valid. */
+const MODULE_INIT_IGNORE_MODVERSIONS: c_long = 1;
+const MODULE_INIT_IGNORE_VERMAGIC: c_long = 2;
+
+#[cfg(target_arch = "arm")]
+const SYS_FINIT_MODULE: c_long = 379;
+#[cfg(target_arch = "aarch64")]
+const SYS_FINIT_MODULE: c_long = 273;
+#[cfg(target_arch = "x86_64")]
+const SYS_FINIT_MODULE: c_long = 313;
+
+#[cfg(target_arch = "arm")]
+const SYS_MEMFD_CREATE: c_long = 385;
+#[cfg(target_arch = "aarch64")]
+const SYS_MEMFD_CREATE: c_long = 279;
+#[cfg(target_arch = "x86_64")]
+const SYS_MEMFD_CREATE: c_long = 319;
+
+/// Load an already-relocated module buffer through finit_module() with both
+/// ignore flags, so neither MODVERSIONS nor vermagic has to match.
+///
+/// The buffer is handed over through a memfd: no file has to be written anywhere,
+/// which keeps this working under SELinux policies that would deny the write, and
+/// finit_module() reads it back with kernel_read().
+fn load_module_fd(data: &[u8], params: &CStr) -> Result<()> {
+    let name = CString::new("kpinsmod").unwrap();
+    let fd = unsafe { libc::syscall(SYS_MEMFD_CREATE, name.as_ptr(), 0 as c_long) } as i32;
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error()).context("memfd_create failed");
+    }
+
+    let mut written = 0usize;
+    while written < data.len() {
+        let n = unsafe {
+            libc::write(
+                fd,
+                data[written..].as_ptr() as *const libc::c_void,
+                data.len() - written,
+            )
+        };
+        if n <= 0 {
+            let e = std::io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            return Err(e).context("write to memfd failed");
+        }
+        written += n as usize;
+    }
+
+    let flags = MODULE_INIT_IGNORE_MODVERSIONS | MODULE_INIT_IGNORE_VERMAGIC;
+    let ret = unsafe { libc::syscall(SYS_FINIT_MODULE, fd, params.as_ptr(), flags) };
+    let err = std::io::Error::last_os_error();
+    unsafe { libc::close(fd) };
+
+    if ret != 0 {
+        return Err(err).context("finit_module failed");
+    }
+    Ok(())
+}
+
 /// `apd insmod <module> [params...]` - load a kernel module without version check.
 pub fn insmod(module: &Path, params: &[String]) -> Result<()> {
     let module = module
@@ -125,6 +194,29 @@ pub fn insmod(module: &Path, params: &[String]) -> Result<()> {
     let module_data =
         fs::read(&module).with_context(|| format!("read module failed: {}", module.display()))?;
     let cparams = CString::new(params.join(" ")).context("invalid module parameters")?;
+
+    // Preferred: finit_module with the ignore flags. Fall back to the classic
+    // init_module path only when the kernel does not know those flags (ENOSYS /
+    // EINVAL from an older kernel), and report both errors if both fail -- on a
+    // device where `dmesg` is locked down, the errno is the only diagnostic the
+    // caller gets.
+    match load_module_fd(&module_data, &cparams) {
+        Ok(()) => {
+            println!("Loaded kernel module: {} (finit_module, ignoring vermagic/modversions)", module.display());
+            return Ok(());
+        }
+        Err(e) => {
+            let unsupported = e
+                .downcast_ref::<std::io::Error>()
+                .map(|io| matches!(io.raw_os_error(), Some(libc::ENOSYS) | Some(libc::EINVAL)))
+                .unwrap_or(false);
+            if !unsupported {
+                return Err(e).with_context(|| format!("load module failed: {}", module.display()));
+            }
+            log::warn!("finit_module flags unsupported ({e:#}), falling back to init_module");
+        }
+    }
+
     load_module(&module_data, &cparams)
         .with_context(|| format!("load module failed: {}", module.display()))?;
     println!("Loaded kernel module: {}", module.display());

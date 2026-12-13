@@ -272,6 +272,60 @@ where
     result
 }
 
+/// Symbols the LKM resolves by name at init time via kp_resolve_symbol() /
+/// kallsyms_lookup_name(). They never appear in the module's undefined-symbol list,
+/// because the lookups happen at runtime -- so a plain ELF check misses them while they
+/// are in fact what decides whether init succeeds.
+///
+/// Extracted from the lkm/ tree, not guessed:
+///   grep -R 'kp_resolve_symbol("X")\|kallsyms_lookup_name("X")' lkm/
+///
+/// `Required` means an init step fails without it; `Optional` means the code degrades
+/// or falls back; `Arm64Only` means arm32 is expected NOT to have it and the code is
+/// guarded accordingly (CFI, execmem, the arm64 syscall wrapper).
+const LKM_RUNTIME_SYMBOLS: &[(&str, SymKind)] = &[
+    // syscall hijack: no table, no supercall channel
+    ("sys_call_table", SymKind::Required),
+    // memory patching: the armv7 backend cannot write anything without this
+    ("set_memory_rw", SymKind::Required),
+    // hook runtime allocator: kp_hook_runtime_init() fails the load without it
+    ("module_alloc", SymKind::Required),
+    ("set_memory_ro", SymKind::Optional),
+    ("set_memory_x", SymKind::Optional),
+    ("set_memory_nx", SymKind::Optional),
+    ("patch_text", SymKind::Optional),
+    ("module_memfree", SymKind::Optional),
+    ("_stext", SymKind::Optional),
+    ("_etext", SymKind::Optional),
+    ("init_mm", SymKind::Optional),
+    ("kallsyms_on_each_symbol", SymKind::Optional),
+    // su path
+    ("getname_flags", SymKind::Optional),
+    ("__original_getname_flags", SymKind::Optional),
+    ("getname_kernel", SymKind::Optional),
+    ("putname", SymKind::Optional),
+    ("dentry_path_raw", SymKind::Optional),
+    ("security_path_rename", SymKind::Optional),
+    ("security_inode_rename", SymKind::Optional),
+    // arm64-only, expected absent on armv7
+    ("__arm64_sys_openat", SymKind::Arm64Only),
+    ("__cfi_slowpath", SymKind::Arm64Only),
+    ("__cfi_slowpath_diag", SymKind::Arm64Only),
+    ("report_cfi_failure", SymKind::Arm64Only),
+    ("find_check_fn", SymKind::Arm64Only),
+    ("execmem_alloc", SymKind::Arm64Only),
+    ("execmem_free", SymKind::Arm64Only),
+    ("selinux_blob_sizes", SymKind::Arm64Only),
+    ("flush_icache_all", SymKind::Optional),
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum SymKind {
+    Required,
+    Optional,
+    Arm64Only,
+}
+
 /// `apd ksym-check <module>` - report which of a module's undefined symbols this
 /// kernel actually has, without loading anything.
 ///
@@ -280,6 +334,9 @@ where
 /// this device is a stub. Checking the symbol names against /proc/kallsyms first turns
 /// a failed load into a list of exactly what is missing, and it is read-only, so it is
 /// safe to run before anything is installed.
+///
+/// It also checks the symbols the LKM looks up *at runtime*, which are invisible to an
+/// ELF-level check but decide whether init gets past its first steps.
 pub fn ksym_check(module: &Path) -> Result<()> {
     let module = module
         .canonicalize()
@@ -299,18 +356,14 @@ pub fn ksym_check(module: &Path) -> Result<()> {
     wanted.sort();
     wanted.dedup();
 
-    println!(
-        "{}: {} undefined symbols",
-        module.display(),
-        wanted.len()
-    );
-    if wanted.is_empty() {
-        return Ok(());
-    }
-
     let kernel = kernel_symbols().context("read /proc/kallsyms failed")?;
     let have: std::collections::HashSet<&str> = kernel.iter().map(|(n, _)| n.as_str()).collect();
-    println!("kernel exposes {} symbols", have.len());
+    println!(
+        "{}: {} undefined symbols in the ELF, {} symbols in this kernel's kallsyms",
+        module.display(),
+        wanted.len(),
+        have.len()
+    );
 
     let mut missing = Vec::new();
     for name in &wanted {
@@ -320,19 +373,57 @@ pub fn ksym_check(module: &Path) -> Result<()> {
     }
 
     if missing.is_empty() {
-        println!("all {} symbols present: the module can be relocated and loaded", wanted.len());
-        return Ok(());
+        println!("  load-time symbols : all {} present", wanted.len());
+    } else {
+        println!(
+            "  load-time MISSING : {} of {} -- init_module would fail with \"Unknown symbol\"",
+            missing.len(),
+            wanted.len()
+        );
+        for name in &missing {
+            println!("      {name}");
+        }
     }
 
-    println!(
-        "MISSING {} / {} symbols -- init_module would fail with \"Unknown symbol\":",
-        missing.len(),
-        wanted.len()
-    );
-    for name in &missing {
-        println!("  {name}");
+    println!();
+    println!("runtime-resolved symbols (looked up by name during init):");
+    let mut required_missing = 0usize;
+    for (name, kind) in LKM_RUNTIME_SYMBOLS {
+        let present = have.contains(*name);
+        let mark = match (kind, present) {
+            (SymKind::Required, true) => "ok      ",
+            (SymKind::Required, false) => {
+                required_missing += 1;
+                "MISSING "
+            }
+            (SymKind::Optional, true) => "ok      ",
+            (SymKind::Optional, false) => "absent  ",
+            (SymKind::Arm64Only, true) => "present ",
+            (SymKind::Arm64Only, false) => "n/a     ",
+        };
+        let tag = match kind {
+            SymKind::Required => "required",
+            SymKind::Optional => "optional",
+            SymKind::Arm64Only => "arm64",
+        };
+        println!("    {mark} {name:<28} {tag}");
     }
-    anyhow::bail!("{} unresolvable symbol(s)", missing.len())
+
+    println!();
+    if !missing.is_empty() {
+        anyhow::bail!(
+            "{} symbol(s) would block the load; fix those before running any insmod",
+            missing.len()
+        );
+    }
+    if required_missing > 0 {
+        anyhow::bail!(
+            "{required_missing} required runtime symbol(s) missing: init would fail, but the \
+             module would still LOAD (the failure is in kernelpatch_init, not in the loader)"
+        );
+    }
+    println!("everything needed is present: the module can load and init has its symbols");
+    Ok(())
 }
 
 /// `apd insmod <module> [params...]` - load a kernel module without version check.

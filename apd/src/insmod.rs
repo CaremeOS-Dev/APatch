@@ -289,34 +289,27 @@ where
     result
 }
 
-/// Symbols the LKM resolves by name at init time via kp_resolve_symbol() /
-/// kallsyms_lookup_name(). They never appear in the module's undefined-symbol list,
-/// because the lookups happen at runtime -- so a plain ELF check misses them while they
-/// are in fact what decides whether init succeeds.
+/// Fallback list, used only when the .ko does not carry a `.kp_symnames` section.
 ///
-/// Extracted from the lkm/ tree, not guessed:
-///   grep -R 'kp_resolve_symbol("X")\|kallsyms_lookup_name("X")' lkm/
-///
-/// `Required` means an init step fails without it; `Optional` means the code degrades
-/// or falls back; `Arm64Only` means arm32 is expected NOT to have it and the code is
-/// guarded accordingly (CFI, execmem, the arm64 syscall wrapper).
-const LKM_RUNTIME_SYMBOLS: &[(&str, SymKind)] = &[
-    // syscall hijack: no table, no supercall channel
+/// The authoritative list lives in the KernelPatch repo
+/// (port/z12-lkm/kp_symnames.c) and is emitted into the module, because the names are
+/// facts about that code: a new kp_resolve_symbol("X") call has to be accompanied by an
+/// entry there, and keeping the table in this repository would guarantee it drifts.
+/// This copy exists for older modules built before the section was added.
+const LKM_RUNTIME_SYMBOLS_FALLBACK: &[(&str, SymKind)] = &[
     ("sys_call_table", SymKind::Required),
-    // memory patching: the armv7 backend cannot write anything without this
     ("set_memory_rw", SymKind::Required),
-    // hook runtime allocator: kp_hook_runtime_init() fails the load without it
     ("module_alloc", SymKind::Required),
     ("set_memory_ro", SymKind::Optional),
     ("set_memory_x", SymKind::Optional),
     ("set_memory_nx", SymKind::Optional),
     ("patch_text", SymKind::Optional),
     ("module_memfree", SymKind::Optional),
+    ("flush_icache_all", SymKind::Optional),
     ("_stext", SymKind::Optional),
     ("_etext", SymKind::Optional),
     ("init_mm", SymKind::Optional),
     ("kallsyms_on_each_symbol", SymKind::Optional),
-    // su path
     ("getname_flags", SymKind::Optional),
     ("__original_getname_flags", SymKind::Optional),
     ("getname_kernel", SymKind::Optional),
@@ -324,7 +317,6 @@ const LKM_RUNTIME_SYMBOLS: &[(&str, SymKind)] = &[
     ("dentry_path_raw", SymKind::Optional),
     ("security_path_rename", SymKind::Optional),
     ("security_inode_rename", SymKind::Optional),
-    // arm64-only, expected absent on armv7
     ("__arm64_sys_openat", SymKind::Arm64Only),
     ("__cfi_slowpath", SymKind::Arm64Only),
     ("__cfi_slowpath_diag", SymKind::Arm64Only),
@@ -333,7 +325,6 @@ const LKM_RUNTIME_SYMBOLS: &[(&str, SymKind)] = &[
     ("execmem_alloc", SymKind::Arm64Only),
     ("execmem_free", SymKind::Arm64Only),
     ("selinux_blob_sizes", SymKind::Arm64Only),
-    ("flush_icache_all", SymKind::Optional),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -342,6 +333,41 @@ enum SymKind {
     Optional,
     Arm64Only,
 }
+
+/// Read the `.kp_symnames` section out of a module: NUL-separated "<kind>:<name>" entries.
+/// Returns None when the section is absent (older build).
+fn read_symnames_section(elf: &Elf, data: &[u8]) -> Option<Vec<(String, SymKind)>> {
+    for (index, sh) in elf.section_headers.iter().enumerate() {
+        let name = elf.shdr_strtab.get_at(sh.sh_name)?;
+        if name != ".kp_symnames" {
+            continue;
+        }
+        let start = sh.sh_offset as usize;
+        let end = start.checked_add(sh.sh_size as usize)?;
+        if end > data.len() {
+            return None;
+        }
+        let mut out = Vec::new();
+        for entry in data[start..end].split(|&b| b == 0) {
+            if entry.is_empty() {
+                continue;
+            }
+            let text = String::from_utf8_lossy(entry);
+            let (kind, name) = text.split_once(':')?;
+            let kind = match kind {
+                "R" => SymKind::Required,
+                "O" => SymKind::Optional,
+                "A" => SymKind::Arm64Only,
+                _ => SymKind::Optional,
+            };
+            out.push((name.to_owned(), kind));
+        }
+        let _ = index;
+        return if out.is_empty() { None } else { Some(out) };
+    }
+    None
+}
+
 
 /// `apd ksym-check <module>` - report which of a module's undefined symbols this
 /// kernel actually has, without loading anything.
@@ -402,12 +428,25 @@ pub fn ksym_check(module: &Path) -> Result<()> {
         }
     }
 
-    println!();
-    println!("runtime-resolved symbols (looked up by name during init):");
+    let runtime_list: Vec<(String, SymKind)> = match read_symnames_section(&elf, &data) {
+        Some(list) => {
+            println!();
+            println!("runtime-resolved symbols (from the module's .kp_symnames section):");
+            list
+        }
+        None => {
+            println!();
+            println!("runtime-resolved symbols (built-in list; module has no .kp_symnames):");
+            LKM_RUNTIME_SYMBOLS_FALLBACK
+                .iter()
+                .map(|(n, k)| ((*n).to_owned(), *k))
+                .collect()
+        }
+    };
     let mut required_missing = 0usize;
-    for (name, kind) in LKM_RUNTIME_SYMBOLS {
-        let present = have.contains(*name);
-        let mark = match (kind, present) {
+    for (name, kind) in &runtime_list {
+        let present = have.contains(name.as_str());
+        let mark = match (*kind, present) {
             (SymKind::Required, true) => "ok      ",
             (SymKind::Required, false) => {
                 required_missing += 1;
@@ -418,7 +457,7 @@ pub fn ksym_check(module: &Path) -> Result<()> {
             (SymKind::Arm64Only, true) => "present ",
             (SymKind::Arm64Only, false) => "n/a     ",
         };
-        let tag = match kind {
+        let tag = match *kind {
             SymKind::Required => "required",
             SymKind::Optional => "optional",
             SymKind::Arm64Only => "arm64",

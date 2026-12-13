@@ -106,21 +106,70 @@ fn sc_su_revoke_uid(key: &CStr, uid: uid_t) -> c_long {
     }
 }
 
+/// Look a package's uid up in /data/system/packages.list (plain text on every
+/// Android version this port targets).
+fn package_uid(package: &str) -> Option<u32> {
+    let text = std::fs::read_to_string("/data/system/packages.list").ok()?;
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        if it.next() == Some(package) {
+            return it.next()?.parse().ok();
+        }
+    }
+    None
+}
+
 /// Ask the kernel whether the supercall channel is alive, and report what it answered.
 ///
 /// This is the bring-up check for jailbreak mode: loading the module only proves the
 /// loader accepted the ELF. The channel is a separate thing -- an entry in
-/// sys_call_table patched to our handler -- and it can fail on its own (wrong slot,
-/// authentication rejected, table not writable). `SUPERCALL_HELLO` returns a fixed
-/// magic when the request is authenticated, so the answer distinguishes "the hook is
-/// in place and accepted our key" from "no hook" (-ENOSYS) and "hook present, key
-/// rejected" (-EPERM).
-pub fn kp_hello(key: &str) -> anyhow::Result<()> {
+/// sys_call_table patched to our handler -- and it can fail on its own.
+///
+/// Two things have to be right, and they are easy to confuse:
+///
+///   1. the hook must be installed on the slot we think it is;
+///   2. the caller's **uid** must be the manager's. The kernel side authorises by uid
+///      (`kp_is_manager_uid() || kp_is_su_allow_uid()`), not by superkey, and an
+///      unauthorised caller is passed through to the original syscall -- which on a
+///      sys_ni_syscall slot answers -ENOSYS. So testing as root looks exactly like
+///      "no hook".
+///
+/// Hence --uid/--package: the call is issued after dropping to the manager's uid.
+pub fn kp_hello(key: &str, uid: Option<u32>, package: Option<&str>) -> anyhow::Result<()> {
     use anyhow::{bail, Context, Result};
 
     let ckey = CString::new(key).context("superkey contains a NUL byte")?;
-    if ckey.to_bytes().is_empty() {
-        bail!("superkey is empty");
+
+    // Resolve the uid to issue the call as.
+    let target_uid = match (uid, package) {
+        (Some(u), _) => u,
+        (None, Some(pkg)) => match package_uid(pkg) {
+            Some(u) => {
+                println!("resolved {pkg} -> uid {u} from /data/system/packages.list");
+                u
+            }
+            None => bail!(
+                "could not find {pkg} in /data/system/packages.list; pass --uid explicitly"
+            ),
+        },
+        (None, None) => {
+            let cur = unsafe { libc::getuid() };
+            println!(
+                "warning: no --uid/--package given, issuing the call as the current uid {cur}.\n\
+                 The kernel authorises by uid, so unless {cur} is already the manager (or on the\n\
+                 su allowlist) the call is passed through and -ENOSYS says nothing about the hook."
+            );
+            cur
+        }
+    };
+
+    if target_uid != unsafe { libc::getuid() } {
+        if target_uid != 0 && unsafe { libc::setuid(target_uid) } != 0 {
+            bail!(
+                "setuid({target_uid}) failed: {} (run this as root)",
+                std::io::Error::last_os_error()
+            );
+        }
     }
 
     let ret = unsafe {
@@ -135,27 +184,28 @@ pub fn kp_hello(key: &str) -> anyhow::Result<()> {
     const SUPERCALL_HELLO_MAGIC: c_long = 0x11581158;
 
     if ret == SUPERCALL_HELLO_MAGIC {
-        println!("supercall channel OK: HELLO answered 0x{ret:x} (slot {__NR_SUPERCALL})");
+        println!(
+            "supercall channel OK: HELLO answered 0x{ret:x} as uid {target_uid} (slot {__NR_SUPERCALL})"
+        );
         return Ok(());
     }
 
-    // -ENOSYS here means syscall slot __NR_SUPERCALL is still the kernel's own entry,
-    // i.e. nothing is hooked: either the module is not loaded, or the hook was
-    // installed on a different number.
     let hint = match ret {
-        0 => "returned 0: the syscall exists but our handler did not run",
         r if r == -(libc::ENOSYS as c_long) => {
-            "returned -ENOSYS: slot is the kernel's own entry, the supercall hook is not installed"
+            " -ENOSYS: either the hook is not installed on this slot, OR the caller's uid was not\n\
+             \x20         authorised and the call fell through to the kernel's own entry. If you did not\n\
+             \x20         pass --uid/--package, retry as the manager uid before concluding anything."
         }
         r if r == -(libc::EPERM as c_long) => {
-            "returned -EPERM: hook is installed but rejected the caller/key (not the trusted manager, wrong superkey)"
+            " -EPERM: the hook ran and refused (this comes from inside our handler)"
         }
         r if r == -(libc::EFAULT as c_long) => {
-            "returned -EFAULT: hook ran but could not read the key from userspace"
+            " -EFAULT: the hook ran but could not read the key argument from userspace"
         }
-        _ => "unexpected answer",
+        0 => " returned 0: suspicious for a sys_ni_syscall slot, the call reached something else",
+        _ => " unexpected answer",
     };
-    bail!("supercall channel NOT working: ret={ret} ({ret:#x}) - {hint}")
+    bail!("supercall channel NOT working: ret={ret} ({ret:#x}):{hint}")
 }
 
 fn sc_su_grant_uid(key: &CStr, profile: &SuProfile) -> c_long {

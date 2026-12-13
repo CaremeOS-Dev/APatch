@@ -56,6 +56,14 @@ enum Commands {
         /// superkey the kernel was built with
         #[arg(long)]
         key: String,
+        /// uid to issue the call as: the kernel authorises by uid, so this has to be
+        /// the manager app's uid, not root
+        #[arg(long)]
+        uid: Option<u32>,
+        /// manager package; its uid is looked up in /data/system/packages.list when
+        /// --uid is omitted
+        #[arg(long)]
+        package: Option<String>,
     },
 
     /// Emulate system reboot (keep runtime-loaded modules active)
@@ -271,7 +279,7 @@ pub fn run() -> Result<()> {
         Commands::UidListener => event::start_uid_listener(),
 
         Commands::Insmod { module, params } => insmod::insmod(&module, &params),
-    Commands::KpHello { key } => supercall::kp_hello(&key),
+    Commands::KpHello { key, uid, package } => supercall::kp_hello(&key, uid, package.as_deref()),
 
         Commands::SoftReboot => event::soft_reboot(cli.superkey),
 

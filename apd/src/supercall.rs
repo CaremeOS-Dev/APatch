@@ -119,6 +119,57 @@ fn package_uid(package: &str) -> Option<u32> {
     None
 }
 
+/// Print the kernel's own lines about manager detection.
+///
+/// The kernel only authorises a supercall when it has crowned a trusted manager, which
+/// it does by finding the package directory, verifying the APK signature against its
+/// built-in table and looking the uid up in packages.list. Every one of those steps
+/// can fail silently from the caller's point of view -- the only visible result is
+/// -ENOSYS. The kernel does log each outcome, so this prints them instead of leaving
+/// the user to guess.
+fn dump_manager_state() {
+    let Ok(path) = CString::new("/dev/kmsg") else {
+        return;
+    };
+    let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+    if fd < 0 {
+        println!("(cannot open /dev/kmsg to inspect manager detection)");
+        return;
+    }
+
+    let mut hits: Vec<String> = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len() - 1) };
+        if n <= 0 {
+            break;
+        }
+        let raw = &buf[..n as usize];
+        let text = match raw.iter().position(|&b| b == b';') {
+            Some(p) => &raw[p + 1..],
+            None => raw,
+        };
+        let line = String::from_utf8_lossy(text).trim_end().to_string();
+        if line.contains("manager") || line.contains("kernelpatch") {
+            hits.push(line);
+        }
+        if hits.len() > 400 {
+            hits.remove(0);
+        }
+    }
+    unsafe { libc::close(fd) };
+
+    println!("--- kernel messages about manager detection / module load ---");
+    if hits.is_empty() {
+        println!("(none found; the ring buffer may have rotated)");
+    } else {
+        for line in hits.iter().rev().take(20).rev() {
+            println!("  {line}");
+        }
+    }
+    println!("---------------------------------------------------------------");
+}
+
 /// Ask the kernel whether the supercall channel is alive, and report what it answered.
 ///
 /// This is the bring-up check for jailbreak mode: loading the module only proves the
@@ -139,6 +190,8 @@ pub fn kp_hello(key: &str, uid: Option<u32>, package: Option<&str>) -> anyhow::R
     use anyhow::{bail, Context, Result};
 
     let ckey = CString::new(key).context("superkey contains a NUL byte")?;
+
+    dump_manager_state();
 
     // Resolve the uid to issue the call as.
     let target_uid = match (uid, package) {

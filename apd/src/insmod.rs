@@ -35,8 +35,25 @@ impl Drop for KptrRestrict {
     }
 }
 
+/// Parse /proc/kallsyms into (name, address) pairs, temporarily relaxing
+/// `kptr_restrict` so addresses are visible.
 fn kernel_symbols() -> Result<Vec<(String, u64)>> {
     let _kptr = KptrRestrict::new()?;
+    parse_kallsyms(true)
+}
+
+/// Just the symbol names, without touching `kptr_restrict`.
+///
+/// ksym-check only needs names, and it advertises itself as read-only; writing a
+/// sysctl would make that a lie and would add a failure mode (the write can be denied
+/// by SELinux) to a check that is supposed to be safe and always available. With
+/// kptr_restrict set the addresses in the file read as zeros, which does not matter
+/// when the question is "does this name exist".
+fn kernel_symbol_names() -> Result<Vec<String>> {
+    Ok(parse_kallsyms(false)?.into_iter().map(|(n, _)| n).collect())
+}
+
+fn parse_kallsyms(want_addresses: bool) -> Result<Vec<(String, u64)>> {
     let file =
         BufReader::new(fs::File::open("/proc/kallsyms").context("open /proc/kallsyms failed")?);
 
@@ -60,7 +77,7 @@ fn kernel_symbols() -> Result<Vec<(String, u64)>> {
             .or_else(|| symbol.find(".llvm."))
             .map(|pos| &symbol[..pos])
             .unwrap_or(symbol);
-        symbols.push((symbol.to_owned(), addr));
+        symbols.push((symbol.to_owned(), if want_addresses { addr } else { 0 }));
     }
     Ok(symbols)
 }
@@ -356,8 +373,8 @@ pub fn ksym_check(module: &Path) -> Result<()> {
     wanted.sort();
     wanted.dedup();
 
-    let kernel = kernel_symbols().context("read /proc/kallsyms failed")?;
-    let have: std::collections::HashSet<&str> = kernel.iter().map(|(n, _)| n.as_str()).collect();
+    let names = kernel_symbol_names().context("read /proc/kallsyms failed")?;
+    let have: std::collections::HashSet<&str> = names.iter().map(|n| n.as_str()).collect();
     println!(
         "{}: {} undefined symbols in the ELF, {} symbols in this kernel's kallsyms",
         module.display(),

@@ -118,18 +118,22 @@ pub fn load_module(data: &[u8], params: &CStr) -> Result<()> {
     Ok(())
 }
 
-/* finit_module(2) takes flags, and the kernel honours two of them:
- * MODULE_INIT_IGNORE_MODVERSIONS and MODULE_INIT_IGNORE_VERMAGIC. They exist for
- * exactly this case -- a module built outside the kernel's own kbuild, so it has no
- * __versions section and no way to know the right vermagic.
+/* finit_module(2) takes flags, but neither of the two "ignore" flags can help on
+ * these kernels and both actively break loading -- that is worth spelling out
+ * because it cost a debug cycle:
  *
- * This matters because the XTC kernels are CONFIG_MODVERSIONS=y with
- * CONFIG_MODULE_FORCE_LOAD=n: without those flags, check_version() falls through to
- * try_to_force_load(), which returns -ENOEXEC when FORCE_LOAD is off. That is the
- * "Exec format error (os error 8)" apd reports on a module whose ELF is perfectly
- * valid. */
-const MODULE_INIT_IGNORE_MODVERSIONS: c_long = 1;
-const MODULE_INIT_IGNORE_VERMAGIC: c_long = 2;
+ *   MODULE_INIT_IGNORE_VERMAGIC    -> check_modinfo() treats the module as having
+ *                                     no vermagic and calls try_to_force_load().
+ *   MODULE_INIT_IGNORE_MODVERSIONS -> pretends there is no __versions section, so
+ *                                     check_version() takes its versindex == 0 path,
+ *                                     which is also try_to_force_load().
+ *
+ * try_to_force_load() is compiled to `return -ENOEXEC;` when CONFIG_MODULE_FORCE_LOAD
+ * is off, and it is off on both Z11 and Z12 (their images do not even contain the
+ * "force loading module" string). So passing either flag guarantees "Exec format
+ * error"; the module must instead carry a real __versions section (see
+ * z11-lkm/kp_arm32_mod.c) and match vermagic exactly, with flags == 0. */
+const MODULE_INIT_FLAGS: c_long = 0;
 
 #[cfg(target_arch = "arm")]
 const SYS_FINIT_MODULE: c_long = 379;
@@ -145,12 +149,11 @@ const SYS_MEMFD_CREATE: c_long = 279;
 #[cfg(target_arch = "x86_64")]
 const SYS_MEMFD_CREATE: c_long = 319;
 
-/// Load an already-relocated module buffer through finit_module() with both
-/// ignore flags, so neither MODVERSIONS nor vermagic has to match.
+/// Load an already-relocated module buffer through finit_module().
 ///
 /// The buffer is handed over through a memfd: no file has to be written anywhere,
-/// which keeps this working under SELinux policies that would deny the write, and
-/// finit_module() reads it back with kernel_read().
+/// which keeps this working under SELinux policies that would deny writing a .ko,
+/// and finit_module() reads it back with kernel_read().
 fn load_module_fd(data: &[u8], params: &CStr) -> Result<()> {
     let name = CString::new("kpinsmod").unwrap();
     let fd = unsafe { libc::syscall(SYS_MEMFD_CREATE, name.as_ptr(), 0 as c_long) } as i32;
@@ -175,8 +178,7 @@ fn load_module_fd(data: &[u8], params: &CStr) -> Result<()> {
         written += n as usize;
     }
 
-    let flags = MODULE_INIT_IGNORE_MODVERSIONS | MODULE_INIT_IGNORE_VERMAGIC;
-    let ret = unsafe { libc::syscall(SYS_FINIT_MODULE, fd, params.as_ptr(), flags) };
+    let ret = unsafe { libc::syscall(SYS_FINIT_MODULE, fd, params.as_ptr(), MODULE_INIT_FLAGS) };
     let err = std::io::Error::last_os_error();
     unsafe { libc::close(fd) };
 
@@ -184,6 +186,90 @@ fn load_module_fd(data: &[u8], params: &CStr) -> Result<()> {
         return Err(err).context("finit_module failed");
     }
     Ok(())
+}
+
+/// Reads what the kernel logged while an operation ran, by opening /dev/kmsg and
+/// seeking to the end first.
+///
+/// This exists because the XTC firmware ships a /system/bin/dmesg stub that refuses
+/// to run ("not allow directly. Pls ask 'XTC-Company'"), which leaves module load
+/// failures with nothing but an errno. /dev/kmsg itself is still readable by root,
+/// so apd can show the kernel's own words -- for a rejected module that is the
+/// difference between "Exec format error" and "version magic ... should be ...".
+struct KmsgTail {
+    fd: i32,
+}
+
+impl KmsgTail {
+    fn open() -> Option<Self> {
+        let path = CString::new("/dev/kmsg").ok()?;
+        let fd = unsafe {
+            libc::open(
+                path.as_ptr(),
+                libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return None;
+        }
+        // Skip everything that is already in the ring buffer: only the messages the
+        // upcoming call produces are interesting.
+        unsafe { libc::lseek(fd, 0, libc::SEEK_END) };
+        Some(Self { fd })
+    }
+
+    /// Drain the records written since open(). Each read returns one record whose
+    /// text follows the "prio,seq,usec,flags;" prefix.
+    fn drain(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = unsafe { libc::read(self.fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len() - 1) };
+            if n <= 0 {
+                break;
+            }
+            let raw = &buf[..n as usize];
+            let text = match raw.iter().position(|&b| b == b';') {
+                Some(pos) => &raw[pos + 1..],
+                None => raw,
+            };
+            let line = String::from_utf8_lossy(text).trim_end().to_string();
+            if !line.is_empty() {
+                out.push(line);
+            }
+        }
+        out
+    }
+}
+
+impl Drop for KmsgTail {
+    fn drop(&mut self) {
+        unsafe { libc::close(self.fd) };
+    }
+}
+
+/// Print kernel messages produced by `f`, prefixed so they are distinguishable from
+/// apd's own output.
+fn with_kmsg<F, T>(label: &str, f: F) -> T
+where
+    F: FnOnce() -> T,
+{
+    let tail = KmsgTail::open();
+    let result = f();
+    if let Some(tail) = tail {
+        let lines = tail.drain();
+        if lines.is_empty() {
+            println!("[kmsg] (nothing logged by the kernel)");
+        } else {
+            println!("[kmsg] kernel messages during {label}:");
+            for line in lines.iter().take(40) {
+                println!("[kmsg] {line}");
+            }
+        }
+    } else {
+        println!("[kmsg] /dev/kmsg not readable, no kernel log available");
+    }
+    result
 }
 
 /// `apd insmod <module> [params...]` - load a kernel module without version check.
@@ -195,25 +281,27 @@ pub fn insmod(module: &Path, params: &[String]) -> Result<()> {
         fs::read(&module).with_context(|| format!("read module failed: {}", module.display()))?;
     let cparams = CString::new(params.join(" ")).context("invalid module parameters")?;
 
-    // Preferred: finit_module with the ignore flags. Fall back to the classic
-    // init_module path only when the kernel does not know those flags (ENOSYS /
-    // EINVAL from an older kernel), and report both errors if both fail -- on a
-    // device where `dmesg` is locked down, the errno is the only diagnostic the
-    // caller gets.
-    match load_module_fd(&module_data, &cparams) {
+    // finit_module through a memfd, flags 0. Fall back to init_module when the
+    // kernel does not implement finit_module at all (ENOSYS); anything else is
+    // reported with its errno, because on a device where dmesg is locked down the
+    // errno is the only diagnostic the caller gets.
+    //
+    // The kernel's own message for the failed load is captured either way.
+    let attempt = with_kmsg("finit_module", || load_module_fd(&module_data, &cparams));
+    match attempt {
         Ok(()) => {
-            println!("Loaded kernel module: {} (finit_module, ignoring vermagic/modversions)", module.display());
+            println!("Loaded kernel module: {} (finit_module)", module.display());
             return Ok(());
         }
         Err(e) => {
             let unsupported = e
                 .downcast_ref::<std::io::Error>()
-                .map(|io| matches!(io.raw_os_error(), Some(libc::ENOSYS) | Some(libc::EINVAL)))
+                .map(|io| matches!(io.raw_os_error(), Some(libc::ENOSYS)))
                 .unwrap_or(false);
             if !unsupported {
                 return Err(e).with_context(|| format!("load module failed: {}", module.display()));
             }
-            log::warn!("finit_module flags unsupported ({e:#}), falling back to init_module");
+            log::warn!("finit_module unavailable ({e:#}), falling back to init_module");
         }
     }
 

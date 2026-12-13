@@ -82,11 +82,21 @@ fn parse_kallsyms(want_addresses: bool) -> Result<Vec<(String, u64)>> {
     Ok(symbols)
 }
 
-/// Relocate undefined symbols in an ELF module buffer with `/proc/kallsyms`, then
-/// load it via the `init_module` syscall. Ported from KernelSU's `ksuinit`.
-pub fn load_module(data: &[u8], params: &CStr) -> Result<()> {
-    let mut buffer = data.to_vec();
-    let elf = Elf::parse(&buffer).context("parse ELF failed")?;
+/// Rewrite every undefined symbol in the module buffer to an absolute address taken from
+/// `/proc/kallsyms`, returning the names that could not be resolved.
+///
+/// This is what makes a module with non-exported kernel symbols loadable at all: the
+/// kernel only resolves undefined symbols against its export table (__ksymtab), so
+/// anything not exported would be rejected with "Unknown symbol <name>". After the rewrite
+/// there are no undefined symbols left for the kernel to resolve.
+///
+/// It lives in its own function because *both* loader paths need it. They did not, once:
+/// the finit_module path wrote the raw file to the memfd, so a module whose only
+/// unresolvable symbols were non-exported failed with "Unknown symbol" while the
+/// init_module path (which had the rewrite inline) would have worked. The bootstrap
+/// module, which references only printk, loaded fine and hid the bug.
+fn relocate_undefined_symbols(buffer: &mut [u8]) -> Result<Vec<String>> {
+    let elf = Elf::parse(buffer).context("parse ELF failed")?;
     let ctx = *elf.syms.ctx();
 
     let mut unresolved: HashMap<String, (Sym, usize)> = HashMap::new();
@@ -104,22 +114,33 @@ pub fn load_module(data: &[u8], params: &CStr) -> Result<()> {
         unresolved.insert(name.to_owned(), (sym, offset));
     }
 
-    if !unresolved.is_empty() {
-        for (symbol, addr) in kernel_symbols()? {
-            if let Some((mut sym, offset)) = unresolved.remove(&symbol) {
-                sym.st_shndx = section_header::SHN_ABS as usize;
-                sym.st_value = addr;
-                buffer.pwrite_with(sym, offset, ctx)?;
-            }
-            if unresolved.is_empty() {
-                break;
-            }
+    if unresolved.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    for (symbol, addr) in kernel_symbols()? {
+        if let Some((mut sym, offset)) = unresolved.remove(&symbol) {
+            sym.st_shndx = section_header::SHN_ABS as usize;
+            sym.st_value = addr;
+            buffer.pwrite_with(sym, offset, ctx)?;
+        }
+        if unresolved.is_empty() {
+            break;
         }
     }
 
-    for name in unresolved.keys() {
+    let left: Vec<String> = unresolved.keys().cloned().collect();
+    for name in &left {
         log::warn!("cannot find kernel symbol: {name}");
     }
+    Ok(left)
+}
+
+/// Relocate undefined symbols in an ELF module buffer with `/proc/kallsyms`, then
+/// load it via the `init_module` syscall. Ported from KernelSU's `ksuinit`.
+pub fn load_module(data: &[u8], params: &CStr) -> Result<()> {
+    let mut buffer = data.to_vec();
+    let _unresolved = relocate_undefined_symbols(&mut buffer)?;
 
     let ret = unsafe {
         libc::syscall(
@@ -166,12 +187,30 @@ const SYS_MEMFD_CREATE: c_long = 279;
 #[cfg(target_arch = "x86_64")]
 const SYS_MEMFD_CREATE: c_long = 319;
 
-/// Load an already-relocated module buffer through finit_module().
+/// Load a module through finit_module(), relocating its undefined symbols first.
 ///
 /// The buffer is handed over through a memfd: no file has to be written anywhere,
 /// which keeps this working under SELinux policies that would deny writing a .ko,
 /// and finit_module() reads it back with kernel_read().
 fn load_module_fd(data: &[u8], params: &CStr) -> Result<()> {
+    // RELOCATE BEFORE WRITING. The kernel resolves undefined symbols only against its
+    // export table, so a module that references a non-exported symbol (kallsyms_lookup_name,
+    // find_get_task_by_vpid, ...) is rejected with "Unknown symbol" unless those symbols
+    // have been rewritten to absolute addresses here. This path originally wrote the raw
+    // file, and the error it produced on the device was exactly that message -- for two
+    // symbols /proc/kallsyms did have.
+    let mut buffer = data.to_vec();
+    let unresolved = relocate_undefined_symbols(&mut buffer)?;
+    if !unresolved.is_empty() {
+        // Not fatal on its own: the kernel will reject the load and name them, which is a
+        // clearer error than anything produced here. Logging the count keeps the two cases
+        // apart in the output ("all rewritten" vs "some left").
+        log::warn!(
+            "{} symbol(s) not found in /proc/kallsyms; the kernel will report them",
+            unresolved.len()
+        );
+    }
+
     let name = CString::new("kpinsmod").unwrap();
     let fd = unsafe { libc::syscall(SYS_MEMFD_CREATE, name.as_ptr(), 0 as c_long) } as i32;
     if fd < 0 {
@@ -179,12 +218,12 @@ fn load_module_fd(data: &[u8], params: &CStr) -> Result<()> {
     }
 
     let mut written = 0usize;
-    while written < data.len() {
+    while written < buffer.len() {
         let n = unsafe {
             libc::write(
                 fd,
-                data[written..].as_ptr() as *const libc::c_void,
-                data.len() - written,
+                buffer[written..].as_ptr() as *const libc::c_void,
+                buffer.len() - written,
             )
         };
         if n <= 0 {

@@ -51,6 +51,19 @@ enum Commands {
         params: Vec<String>,
     },
 
+    /// Take root through the supercall channel and report the uid before/after
+    /// (jailbreak bring-up: proves the module can grant root on its own, with no
+    /// reliance on the su binary or on any inline hook)
+    SuTest {
+        /// superkey the kernel was built with (the LKM authorises by uid, but the
+        /// protocol still carries a key)
+        #[arg(long, default_value = "x")]
+        key: String,
+        /// command to run once root is held; defaults to printing the uid
+        #[arg(long)]
+        exec: Option<String>,
+    },
+
     /// Check that the KernelPatch supercall channel answers (jailbreak bring-up)
     KpHello {
         /// superkey the kernel was built with
@@ -285,6 +298,7 @@ pub fn run() -> Result<()> {
         Commands::UidListener => event::start_uid_listener(),
 
         Commands::Insmod { module, params } => insmod::insmod(&module, &params),
+    Commands::SuTest { key, exec } => supercall::su_test(&key, exec.as_deref()),
     Commands::KpHello { key, uid, package } => supercall::kp_hello(&key, uid, package.as_deref()),
     Commands::KsymCheck { module } => insmod::ksym_check(&module),
 

@@ -579,6 +579,46 @@ pub fn refresh_ap_package_list(skey: &CStr, mutex: &Arc<Mutex<()>>) {
     }
 }
 
+pub fn su_test(key: &str, exec: Option<&str>) -> anyhow::Result<()> {
+    let before = unsafe { libc::getuid() };
+    let ckey = CString::new(key)?;
+
+    // The kernel authorises by uid (manager or su allowlist), so a shell (uid 2000)
+    // can use the channel on this device without any manager installed.
+    let profile = SuProfile {
+        uid: process::id().try_into().unwrap_or(0),
+        to_uid: 0,
+        scontext: convert_string_to_u8_array("u:r:magisk:s0"),
+    };
+
+    println!("--- supercall channel: uid before = {before}");
+    let rc = sc_su(&ckey, &profile);
+    let after = unsafe { libc::getuid() };
+    println!("--- sc_su() returned {rc:#x} ({rc})");
+    println!("--- supercall channel: uid after  = {after}");
+
+    if after != 0 {
+        eprintln!();
+        eprintln!("still not root. What the kernel log says decides which of these it is:");
+        eprintln!("  * no hook installed at all     -> syscall answers -ENOSYS");
+        eprintln!("  * uid not authorised          -> log line: supercall: uid N not authorized");
+        eprintln!("  * kp_commit_su() failed       -> logged by su.c with the errno");
+        return Ok(());
+    }
+
+    println!("--- root obtained through the module (no su binary, no inline hook)");
+    let cmd = exec.unwrap_or("id");
+    let sh = CString::new("/system/bin/sh").unwrap();
+    let dash_c = CString::new("-c").unwrap();
+    let c_cmd = CString::new(cmd)?;
+    unsafe {
+        libc::execlp(sh.as_ptr(), sh.as_ptr(), dash_c.as_ptr(), c_cmd.as_ptr(), std::ptr::null::<u8>());
+        // execlp only returns on failure
+        println!("exec failed: {}", std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 pub fn privilege_apd_profile(superkey: &Option<String>) {
     let key = convert_superkey(superkey);
 

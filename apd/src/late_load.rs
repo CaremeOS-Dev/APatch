@@ -61,6 +61,21 @@ pub fn run(
     kmi: Option<String>,
     package_name: Option<String>,
 ) -> Result<()> {
+    // Remember the SELinux mode this boot is in before touching anything.
+    //
+    // The end of this function used to force enforcing unconditionally, on the
+    // assumption that the jailbreak itself had switched to permissive. That is wrong
+    // for a device which already boots permissive (the Z11/Z12 watches do): the
+    // jailbreak would silently make it strict, which is a state change the user never
+    // asked for. Capture the value here and put it back at the end.
+    let enforce_before = std::fs::read_to_string("/sys/fs/selinux/enforce")
+        .map(|s| s.trim().to_owned())
+        .ok();
+    match enforce_before.as_deref() {
+        Some(v) => info!("SELinux enforce before late-load: {v}"),
+        None => warn!("cannot read /sys/fs/selinux/enforce; will not change it at the end"),
+    }
+
     let module = match module {
         Some(path) => path,
         None => {
@@ -112,12 +127,23 @@ pub fn run(
             .status();
     }
 
-    // The jailbreak needs permissive SELinux to run, but once the module, policy
-    // and manager are all in place, restore enforcing.
-    if let Err(e) = std::fs::write("/sys/fs/selinux/enforce", "1") {
-        warn!("failed to set SELinux enforcing: {e}");
-    } else {
-        info!("SELinux set to enforcing");
+    // Put back the SELinux mode this boot had.
+    //
+    // If it booted permissive, it stays permissive; if the jailbreak ran on an enforcing
+    // device (after temporarily relaxing it), it goes back to enforcing. The previous
+    // code always wrote "1", which quietly turned a permissive boot strict.
+    match enforce_before.as_deref() {
+        Some(v @ ("0" | "1")) => {
+            if let Err(e) = std::fs::write("/sys/fs/selinux/enforce", v) {
+                warn!("failed to restore SELinux enforce={v}: {e}");
+            } else {
+                info!(
+                    "SELinux enforce restored to {v} ({})",
+                    if v == "0" { "permissive, as it booted" } else { "enforcing, as it booted" }
+                );
+            }
+        }
+        _ => warn!("SELinux enforce was unreadable before late-load; leaving it as is"),
     }
 
     Ok(())

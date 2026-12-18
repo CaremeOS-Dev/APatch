@@ -34,6 +34,7 @@ const SUPERCALL_KSTORAGE_READ: c_long = 0x1042;
 const SUPERCALL_SU_GRANT_UID: c_long = 0x1100;
 const SUPERCALL_SU_REVOKE_UID: c_long = 0x1101;
 const SUPERCALL_SU_NUMS: c_long = 0x1102;
+const SUPERCALL_HELLO: c_long = 0x1000;
 const SUPERCALL_SU_LIST: c_long = 0x1103;
 const SUPERCALL_SU_RESET_PATH: c_long = 0x1111;
 const SUPERCALL_SU_GET_SAFEMODE: c_long = 0x1112;
@@ -43,21 +44,26 @@ const SUPERCALL_SU_DECISION: c_long = 0x1114;
 const KSTORAGE_SU_PROMPT_GROUP: i32 = 2;
 const SU_DECISION_PENDING: i32 = 0;
 const SU_DECISION_ALLOW: i32 = 1;
+const SU_DECISION_ALLOW_ONCE: i32 = 2;
 const SU_DECISION_DENY: i32 = -1;
 const SU_DECISION_TIMEOUT: i32 = -2;
+const SU_DECISION_DENY_ONCE: i32 = -3;
+/* The kernel holds the execve for SU_PROMPT_TIMEOUT_MS (10 s) itself when it can
+ * sleep; this userspace wait only covers the fallback path, so it must be longer
+ * than the kernel's. */
 const SU_PROMPT_TIMEOUT_SECS: u64 = 60;
 
 const SUPERCALL_SCONTEXT_LEN: usize = 0x60;
 
 #[repr(C)]
-struct SuRequest {
-    uid: u32,          // uid_t == unsigned int, but keep 4-byte field distinct
-    to_uid: u32,
-    pid: i32,
-    stamp: c_ulong,
-    decision: i32,
-    scontext: [u8; SUPERCALL_SCONTEXT_LEN],
-    comm: [u8; 16],
+pub struct SuRequest {
+    pub uid: u32,      // uid_t == unsigned int, but keep 4-byte field distinct
+    pub to_uid: u32,
+    pub pid: i32,
+    pub stamp: c_ulong,
+    pub decision: i32,
+    pub scontext: [u8; SUPERCALL_SCONTEXT_LEN],
+    pub comm: [u8; 16],
 }
 
 #[repr(C)]
@@ -98,6 +104,161 @@ fn sc_su_revoke_uid(key: &CStr, uid: uid_t) -> c_long {
             uid,
         ) as c_long
     }
+}
+
+/// Look a package's uid up in /data/system/packages.list (plain text on every
+/// Android version this port targets).
+fn package_uid(package: &str) -> Option<u32> {
+    let text = std::fs::read_to_string("/data/system/packages.list").ok()?;
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        if it.next() == Some(package) {
+            return it.next()?.parse().ok();
+        }
+    }
+    None
+}
+
+/// Print the kernel's own lines about manager detection.
+///
+/// The kernel only authorises a supercall when it has crowned a trusted manager, which
+/// it does by finding the package directory, verifying the APK signature against its
+/// built-in table and looking the uid up in packages.list. Every one of those steps
+/// can fail silently from the caller's point of view -- the only visible result is
+/// -ENOSYS. The kernel does log each outcome, so this prints them instead of leaving
+/// the user to guess.
+fn dump_manager_state() {
+    let Ok(path) = CString::new("/dev/kmsg") else {
+        return;
+    };
+    let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+    if fd < 0 {
+        println!("(cannot open /dev/kmsg to inspect manager detection)");
+        return;
+    }
+
+    let mut hits: Vec<String> = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len() - 1) };
+        if n <= 0 {
+            break;
+        }
+        let raw = &buf[..n as usize];
+        let text = match raw.iter().position(|&b| b == b';') {
+            Some(p) => &raw[p + 1..],
+            None => raw,
+        };
+        let line = String::from_utf8_lossy(text).trim_end().to_string();
+        if line.contains("manager") || line.contains("kernelpatch") {
+            hits.push(line);
+        }
+        if hits.len() > 400 {
+            hits.remove(0);
+        }
+    }
+    unsafe { libc::close(fd) };
+
+    println!("--- kernel messages about manager detection / module load ---");
+    if hits.is_empty() {
+        println!("(none found; the ring buffer may have rotated)");
+    } else {
+        for line in hits.iter().rev().take(20).rev() {
+            println!("  {line}");
+        }
+    }
+    println!("---------------------------------------------------------------");
+}
+
+/// Ask the kernel whether the supercall channel is alive, and report what it answered.
+///
+/// This is the bring-up check for jailbreak mode: loading the module only proves the
+/// loader accepted the ELF. The channel is a separate thing -- an entry in
+/// sys_call_table patched to our handler -- and it can fail on its own.
+///
+/// Two things have to be right, and they are easy to confuse:
+///
+///   1. the hook must be installed on the slot we think it is;
+///   2. the caller's **uid** must be the manager's. The kernel side authorises by uid
+///      (`kp_is_manager_uid() || kp_is_su_allow_uid()`), not by superkey, and an
+///      unauthorised caller is passed through to the original syscall -- which on a
+///      sys_ni_syscall slot answers -ENOSYS. So testing as root looks exactly like
+///      "no hook".
+///
+/// Hence --uid/--package: the call is issued after dropping to the manager's uid.
+pub fn kp_hello(key: &str, uid: Option<u32>, package: Option<&str>) -> anyhow::Result<()> {
+    use anyhow::{bail, Context};
+
+    let ckey = CString::new(key).context("superkey contains a NUL byte")?;
+
+    dump_manager_state();
+
+    // Resolve the uid to issue the call as.
+    let target_uid = match (uid, package) {
+        (Some(u), _) => u,
+        (None, Some(pkg)) => match package_uid(pkg) {
+            Some(u) => {
+                println!("resolved {pkg} -> uid {u} from /data/system/packages.list");
+                u
+            }
+            None => bail!(
+                "could not find {pkg} in /data/system/packages.list; pass --uid explicitly"
+            ),
+        },
+        (None, None) => {
+            let cur = unsafe { libc::getuid() };
+            println!(
+                "warning: no --uid/--package given, issuing the call as the current uid {cur}.\n\
+                 The kernel authorises by uid, so unless {cur} is already the manager (or on the\n\
+                 su allowlist) the call is passed through and -ENOSYS says nothing about the hook."
+            );
+            cur
+        }
+    };
+
+    if target_uid != unsafe { libc::getuid() } {
+        if target_uid != 0 && unsafe { libc::setuid(target_uid) } != 0 {
+            bail!(
+                "setuid({target_uid}) failed: {} (run this as root)",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
+
+    let ret = unsafe {
+        syscall(
+            __NR_SUPERCALL,
+            ckey.as_ptr(),
+            ver_and_cmd(SUPERCALL_HELLO),
+            0 as c_long,
+        ) as c_long
+    };
+
+    const SUPERCALL_HELLO_MAGIC: c_long = 0x11581158;
+
+    if ret == SUPERCALL_HELLO_MAGIC {
+        println!(
+            "supercall channel OK: HELLO answered 0x{ret:x} as uid {target_uid} (slot {__NR_SUPERCALL})"
+        );
+        return Ok(());
+    }
+
+    let hint = match ret {
+        r if r == -(libc::ENOSYS as c_long) => {
+            " -ENOSYS: either the hook is not installed on this slot, OR the caller's uid was not\n\
+             \x20         authorised and the call fell through to the kernel's own entry. If you did not\n\
+             \x20         pass --uid/--package, retry as the manager uid before concluding anything."
+        }
+        r if r == -(libc::EPERM as c_long) => {
+            " -EPERM: the hook ran and refused (this comes from inside our handler)"
+        }
+        r if r == -(libc::EFAULT as c_long) => {
+            " -EFAULT: the hook ran but could not read the key argument from userspace"
+        }
+        0 => " returned 0: suspicious for a sys_ni_syscall slot, the call reached something else",
+        _ => " unexpected answer",
+    };
+    bail!("supercall channel NOT working: ret={ret} ({ret:#x}):{hint}")
 }
 
 fn sc_su_grant_uid(key: &CStr, profile: &SuProfile) -> c_long {
@@ -259,6 +420,33 @@ fn sc_kstorage_read(key: &CStr, gid: i32, did: i64, data: *mut c_void, dlen: i32
     }
 }
 
+/// Poll the kernel for pending su requests (trusted manager / superkey only).
+///
+/// Used by the `su-prompt` daemon: it is the root process that starts the
+/// confirmation activity, the same split Magisk uses (magiskd -> manager UI).
+pub fn su_prompt_poll(superkey: Option<&str>, max: usize) -> anyhow::Result<Vec<SuRequest>> {
+    let key = match superkey.and_then(|s| CString::new(s).ok()) {
+        Some(k) => k,
+        None => CString::new("su").unwrap(),
+    };
+    let n_max = max.clamp(1, 64);
+    let mut buf: Vec<SuRequest> = Vec::with_capacity(n_max);
+    let rc = unsafe {
+        syscall(
+            __NR_SUPERCALL,
+            key.as_ptr(),
+            ver_and_cmd(SUPERCALL_SU_PENDING_POLL),
+            buf.as_mut_ptr() as *mut c_void,
+            n_max as c_long,
+        ) as c_long
+    };
+    if rc < 0 {
+        anyhow::bail!("SUPERCALL_SU_PENDING_POLL returned {rc}");
+    }
+    unsafe { buf.set_len(rc as usize) };
+    Ok(buf)
+}
+
 /// Block (in userspace, where sleeping is legal) until the trusted manager
 /// writes a decision for our pending su request, then report ALLOW/DENY.
 /// The kernel only records the request; it never waits.
@@ -291,7 +479,7 @@ pub fn await_su_decision(superkey: &Option<String>) -> bool {
     }
     let mut req = unsafe { req.assume_init() };
     if req.decision != SU_DECISION_PENDING {
-        return req.decision == SU_DECISION_ALLOW;
+        return req.decision == SU_DECISION_ALLOW || req.decision == SU_DECISION_ALLOW_ONCE;
     }
 
     info!("[su_prompt] waiting for decision, pid={}, uid={}", pid, req.uid);
@@ -312,11 +500,14 @@ pub fn await_su_decision(superkey: &Option<String>) -> bool {
             return false;
         }
         let cur = unsafe { cur.assume_init() };
-        if cur.decision == SU_DECISION_ALLOW {
+        if cur.decision == SU_DECISION_ALLOW || cur.decision == SU_DECISION_ALLOW_ONCE {
             info!("[su_prompt] ALLOW pid={}", pid);
             return true;
         }
-        if cur.decision == SU_DECISION_DENY {
+        if cur.decision == SU_DECISION_DENY
+            || cur.decision == SU_DECISION_DENY_ONCE
+            || cur.decision == SU_DECISION_TIMEOUT
+        {
             info!("[su_prompt] DENY pid={}", pid);
             return false;
         }
@@ -386,6 +577,46 @@ pub fn refresh_ap_package_list(skey: &CStr, mutex: &Arc<Mutex<()>>) {
             );
         }
     }
+}
+
+pub fn su_test(key: &str, exec: Option<&str>) -> anyhow::Result<()> {
+    let before = unsafe { libc::getuid() };
+    let ckey = CString::new(key)?;
+
+    // The kernel authorises by uid (manager or su allowlist), so a shell (uid 2000)
+    // can use the channel on this device without any manager installed.
+    let profile = SuProfile {
+        uid: process::id().try_into().unwrap_or(0),
+        to_uid: 0,
+        scontext: convert_string_to_u8_array("u:r:magisk:s0"),
+    };
+
+    println!("--- supercall channel: uid before = {before}");
+    let rc = sc_su(&ckey, &profile);
+    let after = unsafe { libc::getuid() };
+    println!("--- sc_su() returned {rc:#x} ({rc})");
+    println!("--- supercall channel: uid after  = {after}");
+
+    if after != 0 {
+        eprintln!();
+        eprintln!("still not root. What the kernel log says decides which of these it is:");
+        eprintln!("  * no hook installed at all     -> syscall answers -ENOSYS");
+        eprintln!("  * uid not authorised          -> log line: supercall: uid N not authorized");
+        eprintln!("  * kp_commit_su() failed       -> logged by su.c with the errno");
+        return Ok(());
+    }
+
+    println!("--- root obtained through the module (no su binary, no inline hook)");
+    let cmd = exec.unwrap_or("id");
+    let sh = CString::new("/system/bin/sh").unwrap();
+    let dash_c = CString::new("-c").unwrap();
+    let c_cmd = CString::new(cmd)?;
+    unsafe {
+        libc::execlp(sh.as_ptr(), sh.as_ptr(), dash_c.as_ptr(), c_cmd.as_ptr(), std::ptr::null::<u8>());
+        // execlp only returns on failure
+        println!("exec failed: {}", std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 pub fn privilege_apd_profile(superkey: &Option<String>) {

@@ -370,8 +370,32 @@ fun getKmi(): String? {
 
 /** Asset name of the KernelPatch ko matching this device's kernel (KMI). */
 fun jailbreakAssetName(): String? {
-    val kmi = getKmi() ?: return null
+    val kmi = jailbreakKmi() ?: return null
     return "${kmi}_kernelpatch.ko"
+}
+
+/**
+ * KMI name used only to pick the bundled kernelpatch.ko.
+ *
+ * GKI kernels expose `androidN` in uname and [getKmi] handles them. Vendor 32-bit
+ * kernels -- the XTC watches, `4.9.193-perf` and `5.4.210-perf` -- have no such
+ * token, so the GKI-only regex returned null and jailbreak was impossible on exactly
+ * the devices whose bootloader is locked and where a module is the only option.
+ *
+ * The fallback mirrors apd's parse_kmi(): `<arch>-<major>.<minor>`, with the arch
+ * taken from the machine string rather than from the app's own ABI, because the app
+ * ships both arm32 and arm64 libs while the kernel decides which module can load.
+ *
+ * Kept separate from [getKmi] on purpose: isGkiKernel() uses getKmi() to decide what
+ * to show in settings, and making that return true for a vendor kernel would be
+ * wrong.
+ */
+fun jailbreakKmi(): String? {
+    getKmi()?.let { return it }
+    val uts = runCatching { Os.uname() }.getOrNull() ?: return null
+    val m = Regex("^(\\d+)\\.(\\d+)").find(uts.release) ?: return null
+    val arch = if (uts.machine.startsWith("aarch64")) "arm64" else "armv7"
+    return "$arch-${m.groupValues[1]}.${m.groupValues[2]}"
 }
 
 /**

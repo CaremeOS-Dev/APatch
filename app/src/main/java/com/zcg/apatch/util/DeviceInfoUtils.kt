@@ -6,11 +6,38 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.res.stringResource
 import com.topjohnwu.superuser.Shell
+import com.zcg.apatch.APApplication
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.TimeUnit
 import com.zcg.apatch.R
 
-private fun querySELinuxStatus(): Pair<Boolean, String> {
+/**
+ * Reads the SELinux mode.
+ *
+ * Tries, in order:
+ *  1. the APK's bundled busybox `getenforce` -- the XTC Z11/Z12 vendor ROM restricts the
+ *     system toybox, so the plain `sh -c getenforce` round trip cannot be relied on there;
+ *  2. `/sys/fs/selinux/enforce` directly;
+ *  3. the system shell, as before.
+ */
+fun querySELinuxStatus(): Pair<Boolean, String> {
+    runCatching {
+        val process = ProcessBuilder(APApplication.BUSYBOX_EXEC, "getenforce")
+            .redirectErrorStream(true)
+            .start()
+        val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
+        if (process.waitFor(3, TimeUnit.SECONDS) && process.exitValue() == 0 && output.isNotEmpty()) {
+            return true to output
+        }
+    }
+    runCatching {
+        when (File("/sys/fs/selinux/enforce").readText().trim()) {
+            "1" -> return true to "Enforcing"
+            "0" -> return true to "Permissive"
+        }
+    }
     Shell.Builder.create().build("sh").use { shell ->
         val list = ArrayList<String>()
         val result = shell.newJob().add("getenforce").to(list, list).exec()

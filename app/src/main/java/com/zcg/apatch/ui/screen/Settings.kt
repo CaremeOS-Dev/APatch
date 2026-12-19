@@ -228,13 +228,14 @@ fun SettingScreen() {
                     checked = sucompatEnabled,
                     onCheckedChange = { enabled ->
                         scope.launch(Dispatchers.IO) {
+                            val bb = APApplication.BUSYBOX_EXEC
                             val result = if (enabled) {
                                 // Enable: create marker file and register hooks via supercall
-                                rootShellForResult("touch ${APApplication.SUCOMPAT_FILE}")
+                                rootShellForResult("$bb touch ${APApplication.SUCOMPAT_FILE}")
                                 Natives.controlFeature("sucompat_extra", true)
                             } else {
                                 // Disable: remove marker file and unregister hooks via supercall
-                                rootShellForResult("rm -f ${APApplication.SUCOMPAT_FILE}")
+                                rootShellForResult("$bb rm -f ${APApplication.SUCOMPAT_FILE}")
                                 Natives.controlFeature("sucompat_extra", false)
                             }
                             Log.d("SucompatToggle", "sucompat_extra ${if (enabled) "enable" else "disable"} result: $result")

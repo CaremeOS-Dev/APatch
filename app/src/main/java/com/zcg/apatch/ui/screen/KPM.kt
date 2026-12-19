@@ -324,8 +324,10 @@ suspend fun installKpm(uri: Uri): Int = withContext(Dispatchers.IO) {
         val id = safeKpmModuleId(name)
         val dir = "${APApplication.KPMS_DIR}$id"
         val destination = "$dir/$id.kpm"
+        // mkdir/cp from the bundled busybox: the vendor toybox cp refuses some paths.
+        val bb = APApplication.BUSYBOX_EXEC
         val result = rootShellForResult(
-            "mkdir -p '$dir' && cp -f '${temp.path}' '$destination'"
+            "$bb mkdir -p '$dir' && $bb cp -f '${temp.path}' '$destination'"
         )
         if (!result.isSuccess) return@withContext -5
 
@@ -499,7 +501,7 @@ private fun KPModuleList(
                 val removed = if (module.installed && module.loadSource != "embedded") {
                     val id = safeKpmModuleId(module.moduleId.ifBlank { module.name })
                     val dir = "${APApplication.KPMS_DIR}$id"
-                    rootShellForResult("rm -rf '$dir' && test ! -e '$dir'").isSuccess
+                    rootShellForResult("${APApplication.BUSYBOX_EXEC} rm -rf '$dir' && test ! -e '$dir'").isSuccess
                 } else true
                 UninstallResult(unloaded, removed)
             }
@@ -561,10 +563,11 @@ private fun KPModuleList(
                                 scope.launch {
                                     withContext(Dispatchers.IO) {
                                         val id = safeKpmModuleId(module.moduleId.ifBlank { module.name })
+                                        val bb = APApplication.BUSYBOX_EXEC
                                         if (enabled) {
-                                            rootShellForResult("rm -f '${APApplication.KPMS_DIR}$id/disable'")
+                                            rootShellForResult("$bb rm -f '${APApplication.KPMS_DIR}$id/disable'")
                                         } else {
-                                            rootShellForResult("touch '${APApplication.KPMS_DIR}$id/disable'")
+                                            rootShellForResult("$bb touch '${APApplication.KPMS_DIR}$id/disable'")
                                         }
                                     }
                                     viewModel.updateModuleDisabled(module.moduleId, !enabled)

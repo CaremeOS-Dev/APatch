@@ -448,14 +448,10 @@ fun installJailbreak(): Boolean {
     }
 }
 
-/** Whether the SELinux mode is permissive (getenforce), the prerequisite for jailbreak. */
+/** Whether the SELinux mode is permissive, the prerequisite for jailbreak. */
 fun isSELinuxPermissive(): Boolean {
-    Shell.Builder.create().build("sh").use { shell ->
-        val out = ArrayList<String>()
-        val result = shell.newJob().add("getenforce").to(out, ArrayList()).exec()
-        return result.isSuccess &&
-            out.firstOrNull()?.trim()?.equals("Permissive", ignoreCase = true) == true
-    }
+    val (success, output) = querySELinuxStatus()
+    return success && output.equals("Permissive", ignoreCase = true)
 }
 
 /** Whether jailbreak mode is active (the ko has been loaded and a marker written). */
@@ -465,7 +461,10 @@ fun isJailbreakMode(): Boolean {
 
 fun hasMagisk(): Boolean {
     val shell = getRootShell()
-    val result = shell.newJob().add("nsenter --mount=/proc/1/ns/mnt which magisk").exec()
+    // nsenter/which from the bundled busybox: the vendor toybox is restricted on the
+    // XTC Z11/Z12 ROMs.
+    val bb = APApplication.BUSYBOX_EXEC
+    val result = shell.newJob().add("$bb nsenter --mount=/proc/1/ns/mnt $bb which magisk").exec()
     Log.i(TAG, "has magisk: ${result.isSuccess}")
     return result.isSuccess
 }

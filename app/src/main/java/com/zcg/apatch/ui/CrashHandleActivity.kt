@@ -42,11 +42,20 @@ import kotlinx.coroutines.launch
 import com.zcg.apatch.BuildConfig
 import com.zcg.apatch.R
 import com.zcg.apatch.ui.theme.APatchTheme
+import com.zcg.apatch.util.AutofillCompat
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
 class CrashHandleActivity : ComponentActivity() {
+
+    // The crash screen is Compose too; on ROMs without the autofill service the Compose
+    // autofill lookup is null and throws. See AutofillCompat.
+    override fun getSystemServiceName(serviceClass: Class<*>): String? =
+        AutofillCompat.serviceName(serviceClass, super.getSystemServiceName(serviceClass))
+
+    override fun getSystemService(name: String): Any? =
+        AutofillCompat.service(this, name, super.getSystemService(name))
 
     override fun onCreate(savedInstanceState: Bundle?) {
 

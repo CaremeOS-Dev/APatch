@@ -39,6 +39,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import com.zcg.apatch.APApplication
 import com.zcg.apatch.ui.theme.APatchTheme
+import com.zcg.apatch.util.AutofillCompat
 import com.zcg.apatch.ui.viewmodel.SuperUserViewModel
 import com.zcg.apatch.ui.webui.AppIconUtil
 import com.zcg.apatch.ui.webui.Insets
@@ -50,6 +51,14 @@ import java.io.File
 
 @SuppressLint("SetJavaScriptEnabled")
 class WebUIActivity : ComponentActivity() {
+    // Compose asks for an AutofillManager; on ROMs that removed the autofill service the
+    // lookup is null and Compose throws. See AutofillCompat.
+    override fun getSystemServiceName(serviceClass: Class<*>): String? =
+        AutofillCompat.serviceName(serviceClass, super.getSystemServiceName(serviceClass))
+
+    override fun getSystemService(name: String): Any? =
+        AutofillCompat.service(this, name, super.getSystemService(name))
+
     private lateinit var webViewInterface: WebViewInterface
     private var webView: WebView? = null
     private lateinit var container: FrameLayout

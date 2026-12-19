@@ -67,6 +67,7 @@ import com.zcg.apatch.APApplication
 import com.zcg.apatch.ui.screen.BottomBarDestination
 import com.zcg.apatch.ui.theme.APatchTheme
 import com.zcg.apatch.ui.viewmodel.SuperUserViewModel
+import com.zcg.apatch.util.AutofillCompat
 import com.zcg.apatch.util.ui.LocalSnackbarHost
 
 class MainActivity : AppCompatActivity() {
@@ -75,6 +76,15 @@ class MainActivity : AppCompatActivity() {
     override fun attachBaseContext(newBase: android.content.Context) {
         super.attachBaseContext(com.zcg.apatch.ui.theme.ScreenDensity.wrap(newBase))
     }
+
+    // Some vendor ROMs (Android 11 on the XTC watches) removed the autofill system
+    // service. Compose still asks for an AutofillManager and throws when the lookup is
+    // null, so hand it an unbound one -- see AutofillCompat.
+    override fun getSystemServiceName(serviceClass: Class<*>): String? =
+        AutofillCompat.serviceName(serviceClass, super.getSystemServiceName(serviceClass))
+
+    override fun getSystemService(name: String): Any? =
+        AutofillCompat.service(this, name, super.getSystemService(name))
 
     private var isLoading = true
 

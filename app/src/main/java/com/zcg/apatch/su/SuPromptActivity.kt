@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import com.zcg.apatch.util.AutofillCompat
 import kotlinx.coroutines.delay
 
 /**
@@ -69,6 +70,15 @@ class SuPromptActivity : AppCompatActivity() {
     override fun attachBaseContext(newBase: android.content.Context) {
         super.attachBaseContext(com.zcg.apatch.ui.theme.ScreenDensity.wrap(newBase))
     }
+
+    // The dialog contains a Switch, whose ContentDataType semantics reach Compose's
+    // autofill listener; on ROMs without the autofill service that lookup is null and
+    // Compose throws. See AutofillCompat.
+    override fun getSystemServiceName(serviceClass: Class<*>): String? =
+        AutofillCompat.serviceName(serviceClass, super.getSystemServiceName(serviceClass))
+
+    override fun getSystemService(name: String): Any? =
+        AutofillCompat.service(this, name, super.getSystemService(name))
 
     companion object {
         const val EXTRA_PID = "pid"

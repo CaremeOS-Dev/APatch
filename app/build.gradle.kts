@@ -410,5 +410,7 @@ dependencies {
 
     implementation(libs.ini4j)
 
+    implementation(libs.hiddenapibypass)
+
     compileOnly(libs.cxx)
 }

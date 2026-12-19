@@ -10,6 +10,10 @@
 -keep class com.zcg.apatch.Natives$Profile { *; }
 -keep class com.zcg.apatch.Natives$KPMCtlRes { *; }
 
+# HiddenApiBypass reaches framework members through Unsafe + MethodHandles on classes it
+# looks up by name; -repackageclasses / -allowaccessmodification must not touch it.
+-keep class org.lsposed.hiddenapibypass.** { *; }
+
 -dontwarn org.bouncycastle.jsse.BCSSLParameters
 -dontwarn org.bouncycastle.jsse.BCSSLSocket
 -dontwarn org.bouncycastle.jsse.provider.BouncyCastleJsseProvider

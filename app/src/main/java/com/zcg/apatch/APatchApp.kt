@@ -193,7 +193,7 @@ class APApplication : Application(), Thread.UncaughtExceptionHandler {
         }
 
         fun markNeedReboot() {
-            val result = rootShellForResult("touch $NEED_REBOOT_FILE")
+            val result = rootShellForResult("${BUSYBOX_EXEC} touch $NEED_REBOOT_FILE")
             _kpStateLiveData.postValue(State.KERNELPATCH_NEED_REBOOT)
             Log.d(TAG, "mark reboot ${result.code}")
         }

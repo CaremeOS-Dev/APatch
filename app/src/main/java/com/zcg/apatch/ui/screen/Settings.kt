@@ -368,10 +368,11 @@ fun SettingScreen() {
 
                 fun applySelinuxHide(enabled: Boolean) {
                     scope.launch(Dispatchers.IO) {
+                        val bb = APApplication.BUSYBOX_EXEC
                         val command = if (enabled) {
-                            "touch ${APApplication.SELINUX_HIDE_FILE}"
+                            "$bb touch ${APApplication.SELINUX_HIDE_FILE}"
                         } else {
-                            "rm -f ${APApplication.SELINUX_HIDE_FILE}"
+                            "$bb rm -f ${APApplication.SELINUX_HIDE_FILE}"
                         }
                         val result = rootShellForResult(command)
                         Log.d("SelinuxHideToggle", "$command result: ${result.code}")

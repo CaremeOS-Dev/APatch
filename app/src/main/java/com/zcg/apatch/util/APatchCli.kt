@@ -216,8 +216,11 @@ fun listModules(): String {
 // idempotent and a no-op when nothing is pending.
 fun migrateStockBootBackup() {
     withNewRootShell {
+        // mkdir/cp/rm from the bundled busybox: the vendor toybox cp cannot copy into
+        // /data/adb on the XTC ROMs.
+        val bb = APApplication.BUSYBOX_EXEC
         newJob().add(
-            "mkdir -p /data/adb/ap && cp /data/user/*/com.zcg.apatch/patch/ori.img /data/adb/ap/ 2>/dev/null && rm -f /data/user/*/com.zcg.apatch/patch/ori.img; true"
+            "$bb mkdir -p /data/adb/ap && $bb cp /data/user/*/com.zcg.apatch/patch/ori.img /data/adb/ap/ 2>/dev/null && $bb rm -f /data/user/*/com.zcg.apatch/patch/ori.img; true"
         ).exec()
     }
 }

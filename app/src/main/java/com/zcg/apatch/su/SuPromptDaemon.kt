@@ -27,7 +27,7 @@ object SuPromptDaemon {
     /** 守护进程是否在跑。 */
     fun isRunning(): Boolean = try {
         val out = getRootShell().newJob()
-            .add("pgrep -f \"$MARKER\" >/dev/null 2>&1 && echo up || echo down")
+            .add("${APApplication.BUSYBOX_EXEC} pgrep -f \"$MARKER\" >/dev/null 2>&1 && echo up || echo down")
             .to(ArrayList(), null).exec().out.joinToString("")
         out.contains("up")
     } catch (_: Throwable) {
@@ -56,19 +56,22 @@ object SuPromptDaemon {
     fun restart(context: Context): Boolean = try {
         val pkg = context.packageName
         val key = APApplication.superKey
+        // pgrep/pkill/nohup/sleep from the bundled busybox: the vendor toybox is
+        // restricted on the XTC Z11/Z12 ROMs.
+        val bb = APApplication.BUSYBOX_EXEC
         getRootShell().newJob().add(
-            "pkill -f \"$MARKER\" 2>/dev/null; " +
-                "nohup ${APApplication.APD_PATH} --superkey '$key' su-prompt --package $pkg --uid ${android.os.Process.myUid()} " +
+            "$bb pkill -f \"$MARKER\" 2>/dev/null; " +
+                "$bb nohup ${APApplication.APD_PATH} --superkey '$key' su-prompt --package $pkg --uid ${android.os.Process.myUid()} " +
                 ">/dev/null 2>&1 &",
-            "sleep 1",
-            "pgrep -f \"$MARKER\" >/dev/null 2>&1 && echo up || echo down"
+            "$bb sleep 1",
+            "$bb pgrep -f \"$MARKER\" >/dev/null 2>&1 && echo up || echo down"
         ).to(ArrayList(), null).exec().out.joinToString("").contains("up")
     } catch (_: Throwable) {
         false
     }
 
     fun stop(): Boolean = try {
-        getRootShell().newJob().add("pkill -f \"$MARKER\" 2>/dev/null; true")
+        getRootShell().newJob().add("${APApplication.BUSYBOX_EXEC} pkill -f \"$MARKER\" 2>/dev/null; true")
             .to(ArrayList(), null).exec()
         true
     } catch (_: Throwable) {

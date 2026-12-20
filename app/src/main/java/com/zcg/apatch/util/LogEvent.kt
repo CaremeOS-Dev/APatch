@@ -99,8 +99,8 @@ fun getBugreportFile(context: Context): File {
 
         shell.newJob().add("tar czf ${targetFile.absolutePath} -C ${bugreportDir.absolutePath} .")
             .exec()
-        shell.newJob().add("rm -rf ${bugreportDir.absolutePath}").exec()
-        shell.newJob().add("chmod 0644 ${targetFile.absolutePath}").exec()
+        shell.newJob().add("$bb rm -rf ${bugreportDir.absolutePath}").exec()
+        shell.newJob().add("$bb chmod 0644 ${targetFile.absolutePath}").exec()
 
         targetFile
     }

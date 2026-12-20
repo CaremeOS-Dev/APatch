@@ -314,8 +314,12 @@ suspend fun installKpm(uri: Uri): Int = withContext(Dispatchers.IO) {
     try {
         Log.d(TAG, "save temporary KPM: ${temp.path}")
         uri.inputStream().buffered().writeTo(temp)
+        // kptools directly from the APK's native lib dir: it does not depend on the
+        // manager's install step having copied /data/adb/ap/bin/kptools (which used the
+        // restricted system cp on the XTC ROMs).
+        val kptools = "${apApp.applicationInfo.nativeLibraryDir}/libkptools.so"
         val infoResult = rootShellForResult(
-            "${APApplication.APATCH_FOLDER}bin/kptools -l -M '${temp.path}'"
+            "$kptools -l -M '${temp.path}'"
         )
         if (!infoResult.isSuccess) return@withContext -2
         val section = Ini(StringReader(infoResult.out.joinToString("\n")))["kpm"] ?: return@withContext -3

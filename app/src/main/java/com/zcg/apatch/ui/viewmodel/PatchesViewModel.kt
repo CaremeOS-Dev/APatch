@@ -533,8 +533,11 @@ class PatchesViewModel : ViewModel() {
                     // boot_patch.sh leaves ori.img in the app-private work dir, and the
                     // OTA post_ota.sh cleanup deletes that dir on reboot. Only created
                     // when the boot image was not already patched.
+                    // mkdir/cp/rm go through the bundled busybox: the vendor toybox cp
+                    // cannot copy into /data/adb on the XTC ROMs.
+                    val bb = APApplication.BUSYBOX_EXEC
                     shell.newJob().add(
-                        "[ -f $patchDir/ori.img ] && mkdir -p /data/adb/ap && cp $patchDir/ori.img /data/adb/ap/ && rm -f $patchDir/ori.img || true"
+                        "[ -f $patchDir/ori.img ] && $bb mkdir -p /data/adb/ap && $bb cp $patchDir/ori.img /data/adb/ap/ && $bb rm -f $patchDir/ori.img || true"
                     ).to(logs, logs).exec()
 
                     if (mode == PatchMode.PATCH_AND_INSTALL) {
@@ -544,7 +547,7 @@ class PatchesViewModel : ViewModel() {
                     } else if (mode == PatchMode.INSTALL_TO_NEXT_SLOT) {
                         logs.add("- Connecting boot hal...")
                         val bootctlStatus = shell.newJob().add(
-                            "cd $patchDir", "chmod 0777 $patchDir/bootctl", "./bootctl hal-info"
+                            "cd $patchDir", "./busybox chmod 0777 ./bootctl", "./bootctl hal-info"
                         ).to(logs, logs).exec()
                         if (!bootctlStatus.isSuccess) {
                             logs.add("[X] Failed to connect to boot hal, you may need switch slot manually")
@@ -565,7 +568,7 @@ class PatchesViewModel : ViewModel() {
                                 logs.add("- Switch done")
                                 logs.add("- Writing boot marker script...")
                                 val markBootableScript = shell.newJob().add(
-                                    "mkdir -p /data/adb/post-fs-data.d && rm -rf /data/adb/post-fs-data.d/post_ota.sh && touch /data/adb/post-fs-data.d/post_ota.sh",
+                                    "$bb mkdir -p /data/adb/post-fs-data.d && $bb rm -rf /data/adb/post-fs-data.d/post_ota.sh && $bb touch /data/adb/post-fs-data.d/post_ota.sh",
                                     "echo \"chmod 0777 $patchDir/bootctl\" > /data/adb/post-fs-data.d/post_ota.sh",
                                     "echo \"chown root:root 0777 $patchDir/bootctl\" > /data/adb/post-fs-data.d/post_ota.sh",
                                     "echo \"$patchDir/bootctl mark-boot-successful\" > /data/adb/post-fs-data.d/post_ota.sh",
@@ -573,8 +576,8 @@ class PatchesViewModel : ViewModel() {
                                     "echo \"rm -rf $patchDir\" >> /data/adb/post-fs-data.d/post_ota.sh",
                                     "echo >> /data/adb/post-fs-data.d/post_ota.sh",
                                     "echo \"rm -f /data/adb/post-fs-data.d/post_ota.sh\" >> /data/adb/post-fs-data.d/post_ota.sh",
-                                    "chmod 0777 /data/adb/post-fs-data.d/post_ota.sh",
-                                    "chown root:root /data/adb/post-fs-data.d/post_ota.sh",
+                                    "$bb chmod 0777 /data/adb/post-fs-data.d/post_ota.sh",
+                                    "$bb chown root:root /data/adb/post-fs-data.d/post_ota.sh",
                                 ).to(logs, logs).exec()
                                 if (markBootableScript.isSuccess) {
                                     logs.add("- Boot marker script write done")

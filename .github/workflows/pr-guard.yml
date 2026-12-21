@@ -9,6 +9,9 @@ name: PR guard
 #     FindClass() returns null at runtime.
 #   * prebuilt .so files: a changed binary must come with the sources that build
 #     it (apd/ for libapd.so). Swapping a binary alone ships code nobody reviewed.
+#     libxtcpatch.so is the exception: it is built from CaremeOS-Dev/CaremePatcher,
+#     so it may only change to a byte-identical artefact of the pinned release
+#     (XTCPATCH_REF + the per-ABI md5 below); anything else is rejected.
 #   * the shipped kpimg must stay the device-verified build.
 #   * every SUPERCALL id the manager uses must exist in the pinned KernelPatch
 #     with the same value. A manager built against a phantom API silently does
@@ -25,8 +28,15 @@ permissions:
 
 env:
   KP_REPO: https://github.com/CaremeOS-Dev/KernelPatch
-  KP_REF: f3d599769af305457d55bc3075f7081ec952bcca
+  KP_REF: c906860ad0187c5548462b3036b90180703a6ca0
   KPIMG_MD5: 61dd7e31b1e400eec4d7100793fa6010
+  # CaremeOS-Dev/CaremePatcher release the shipped libxtcpatch.so are built from
+  # (tag 0.2.0 = af727f4: KernelPatch 0.14.0 kpimg 61dd7e31 + the arm32 image_size
+  # fix; it embeds the same kpimg as assets/kpimg). A changed libxtcpatch.so must
+  # match the per-ABI md5 of that release byte for byte.
+  XTCPATCH_REF: 0.2.0
+  XTCPATCH_ARMV7_MD5: 63ab7068c94a0c3d6632212cc3db8ae6
+  XTCPATCH_ARM64_MD5: 7c595ad295571874a901a52bcec7ac4e
 
 jobs:
   guard:
@@ -81,7 +91,19 @@ jobs:
                 if grep -qE '^apd/' changed.txt; then echo "  ok   $f changed together with apd/"
                 else echo "::error::$f was replaced without touching apd/ (a prebuilt binary is not reviewable)"; fail=1; fi ;;
               *libxtcpatch.so)
-                echo "::error::$f is produced by CaremeOS-Dev/CaremePatcher; bump that dependency instead of committing a binary"; fail=1 ;;
+                # Built from CaremeOS-Dev/CaremePatcher, not from this repo: allow it only
+                # when it is the pinned release's artefact for its ABI, byte for byte.
+                case "$f" in
+                  *arm64*) pin="$XTCPATCH_ARM64_MD5" ;;
+                  *)       pin="$XTCPATCH_ARMV7_MD5" ;;
+                esac
+                got=$(md5sum "$f" | cut -d' ' -f1)
+                if [ "$got" = "$pin" ]; then
+                  echo "  ok   $f is the CaremeOS-Dev/CaremePatcher $XTCPATCH_REF artefact (md5 $got)"
+                else
+                  echo "::error::$f is not the CaremeOS-Dev/CaremePatcher $XTCPATCH_REF build (md5 $got, expected $pin); rebuild it from that release instead of committing an arbitrary binary"
+                  fail=1
+                fi ;;
               *)
                 echo "::error::$f: prebuilt binary changed without a matching source change"; fail=1 ;;
             esac

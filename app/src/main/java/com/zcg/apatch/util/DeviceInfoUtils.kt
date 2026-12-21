@@ -1,17 +1,11 @@
 package com.zcg.apatch.util
 
+import android.os.Build
 import android.util.Log
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
-import androidx.compose.ui.res.stringResource
 import com.topjohnwu.superuser.Shell
 import com.zcg.apatch.APApplication
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.TimeUnit
-import com.zcg.apatch.R
 
 /**
  * Reads the SELinux mode.
@@ -45,28 +39,20 @@ fun querySELinuxStatus(): Pair<Boolean, String> {
     }
 }
 
-@Composable
 fun getSELinuxStatus(): String {
-    // The getenforce shell round trip runs once on the IO dispatcher, not on
-    // every recomposition of the caller.
-    val status by produceState<Pair<Boolean, String>?>(null) {
-        value = withContext(Dispatchers.IO) { querySELinuxStatus() }
-    }
-    val (success, output) = status ?: return stringResource(R.string.home_selinux_status_unknown)
-    if (success) {
-        return when (output) {
-            "Enforcing" -> stringResource(R.string.home_selinux_status_enforcing)
-            "Permissive" -> stringResource(R.string.home_selinux_status_permissive)
-            "Disabled" -> stringResource(R.string.home_selinux_status_disabled)
-            else -> stringResource(R.string.home_selinux_status_unknown)
-        }
-    }
+    // Prefer the direct probes (bundled busybox getenforce -> /sys/fs/selinux/enforce
+    // -> plain shell): the XTC Z11/Z12 vendor toybox restricts the plain `sh -c
+    // getenforce` round trip. Fall back to the root shell, as upstream did.
+    val (ok, out) = querySELinuxStatus()
+    if (ok && out.isNotEmpty()) return out
+    val shell = getRootShell()
+    val list = ArrayList<String>()
+    val result = shell.newJob().add("getenforce").to(list, list).exec()
+    val output = result.out.joinToString("\n").trim()
 
-    return if (output.endsWith("Permission denied")) {
-        stringResource(R.string.home_selinux_status_enforcing)
-    } else {
-        stringResource(R.string.home_selinux_status_unknown)
-    }
+    return if (result.isSuccess && output.isNotEmpty()) output
+    else if (output.endsWith("Permission denied")) "Enforcing"
+    else "Unknown"
 }
 
 private fun getSystemProperty(key: String): Boolean {
@@ -87,4 +73,16 @@ private fun getSystemProperty(key: String): Boolean {
 // Check to see if device supports A/B (seamless) system updates
 fun isABDevice(): Boolean {
     return getSystemProperty("ro.build.ab_update")
+}
+
+fun getSystemVersion(): String {
+    return "${Build.VERSION.RELEASE} ${if (Build.VERSION.PREVIEW_SDK_INT != 0) "Preview" else ""} (API ${Build.VERSION.SDK_INT})"
+}
+
+fun getDeviceInfo(): String {
+    var manufacturer = Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
+    if (!Build.BRAND.equals(Build.MANUFACTURER, ignoreCase = true)) {
+        manufacturer += " " + Build.BRAND.replaceFirstChar { it.uppercase() }
+    }
+    return "$manufacturer ${Build.MODEL} "
 }

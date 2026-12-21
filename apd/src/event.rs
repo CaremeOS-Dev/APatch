@@ -47,11 +47,18 @@ pub fn on_post_data_fs(superkey: Option<String>) -> Result<()> {
     #[cfg(unix)]
     init_load_su_path(&superkey);
 
-    let mut sepol = get_policy_main(&["magiskpolicy".to_string(), "--live".to_string()])?;
-    sepol.magisk_rules();
-    sepol
-        .to_file("/sys/fs/selinux/load")
-        .context("Cannot apply policy")?;
+    if crate::sepolicy::is_avc_mode() {
+        info!("avc_mode enabled, loading minimal base root IPC rules via kernel AVC engine");
+        if let Err(e) = crate::avc_policy::init_base_root_rules(superkey.as_deref()) {
+            warn!("init avc base root rules failed: {e}");
+        }
+    } else {
+        let mut sepol = get_policy_main(&["magiskpolicy".to_string(), "--live".to_string()])?;
+        sepol.magisk_rules();
+        sepol
+            .to_file("/sys/fs/selinux/load")
+            .context("Cannot apply policy")?;
+    }
 
     info!("Re-privilege apd profile after injecting sepolicy");
     supercall::privilege_apd_profile(&superkey);
@@ -182,7 +189,11 @@ pub fn on_post_data_fs(superkey: Option<String>) -> Result<()> {
     }
 
     // load sepolicy.rule
-    if module::load_sepolicy_rule().is_err() {
+    if crate::sepolicy::is_avc_mode() {
+        if let Err(e) = module::load_sepolicy_rule_avc(superkey.as_deref()) {
+            warn!("load avc sepolicy.rule failed: {e}");
+        }
+    } else if module::load_sepolicy_rule().is_err() {
         warn!("load sepolicy.rule failed");
     }
 
@@ -368,7 +379,7 @@ pub fn start_uid_listener() -> Result<()> {
 }
 
 /// Emulate a system reboot: restart the Android framework (`stop` / `start`)
-/// and re-apply the service stage. Used by jailbreak mode so that a runtime-loaded
+/// and re-apply the service and boot-completed stages. Used by jailbreak mode so that a runtime-loaded
 /// `kernelpatch.ko` stays active (a full reboot would drop it).
 pub fn soft_reboot(superkey: Option<String>) -> Result<()> {
     use std::process::Command;
@@ -407,7 +418,26 @@ pub fn soft_reboot(superkey: Option<String>) -> Result<()> {
     }
 
     info!("services");
-    on_services(superkey)?;
+    on_services(superkey.clone())?;
+
+    // A real boot fires boot-completed once the framework is up; do the same.
+    wait_boot_completed(Duration::from_secs(120));
+    run_stage("boot-completed", superkey, false);
+    run_uid_monitor();
 
     Ok(())
+}
+
+/// Block until `sys.boot_completed` is `1`, or `timeout` elapses.
+fn wait_boot_completed(timeout: Duration) {
+    let step = Duration::from_secs(1);
+    let mut waited = Duration::ZERO;
+    while utils::getprop("sys.boot_completed").as_deref() != Some("1") {
+        if waited >= timeout {
+            warn!("sys.boot_completed not set after {timeout:?}, run boot-completed anyway");
+            return;
+        }
+        thread::sleep(step);
+        waited += step;
+    }
 }

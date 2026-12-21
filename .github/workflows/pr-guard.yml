@@ -25,8 +25,8 @@ permissions:
 
 env:
   KP_REPO: https://github.com/CaremeOS-Dev/KernelPatch
-  KP_REF: 75378956a7810600e5c76362a6254d71064a52bc
-  KPIMG_MD5: d320b9f2c0f1e2de82343f3c7fdf16d4
+  KP_REF: f3d599769af305457d55bc3075f7081ec952bcca
+  KPIMG_MD5: 61dd7e31b1e400eec4d7100793fa6010
 
 jobs:
   guard:

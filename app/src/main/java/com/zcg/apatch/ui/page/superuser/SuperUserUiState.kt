@@ -18,5 +18,7 @@ data class SuperUserUiState(
     val showSystemApps: Boolean = false,
     val sortBy: SortBy = SortBy.NAME,
     /** Row order captured on the last explicit refresh, so grants keep their position. */
-    val orderKeys: List<String> = emptyList()
+    val orderKeys: List<String> = emptyList(),
+    /** UIDs the user explicitly denied (kernel kstorage group 3); shown at the top. */
+    val deniedUids: List<Int> = emptyList()
 )

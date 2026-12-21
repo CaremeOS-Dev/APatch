@@ -12,6 +12,7 @@ miuix = "0.9.4"
 commons-compress = "1.28.0"
 xz = "1.12"
 appiconloader = "1.5.1"
+hiddenapibypass = "6.2"
 
 [plugins]
 agp-app = { id = "com.android.application", version.ref = "agp" }
@@ -70,3 +71,6 @@ miuix-preference = { group = "top.yukonga.miuix.kmp", name = "miuix-preference-a
 commons-compress = { module = "org.apache.commons:commons-compress", version.ref = "commons-compress" }
 xz = { module = "org.tukaani:xz", version.ref = "xz" }
 appiconloader = { module = "io.github.prslc.android.appiconloader:appiconloader", version.ref = "appiconloader" }
+# Instantiating a real AutofillManager on ROMs where the autofill system service was removed
+# needs its hidden (Context, IAutoFillManager) constructor; see AutofillCompat.kt.
+hiddenapibypass = { module = "org.lsposed.hiddenapibypass:hiddenapibypass", version.ref = "hiddenapibypass" }

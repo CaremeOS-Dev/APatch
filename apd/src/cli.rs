@@ -1,4 +1,4 @@
-use crate::{defs, event, insmod, late_load, lua, magica, module, module_config, supercall, utils};
+use crate::{defs, event, insmod, late_load, lua, magica, module, module_config, su_prompt, supercall, utils};
 #[cfg(target_os = "android")]
 use android_logger::Config;
 use anyhow::{Context, Result};
@@ -51,6 +51,40 @@ enum Commands {
         params: Vec<String>,
     },
 
+    /// Take root through the supercall channel and report the uid before/after
+    /// (jailbreak bring-up: proves the module can grant root on its own, with no
+    /// reliance on the su binary or on any inline hook)
+    SuTest {
+        /// superkey the kernel was built with (the LKM authorises by uid, but the
+        /// protocol still carries a key)
+        #[arg(long, default_value = "x")]
+        key: String,
+        /// command to run once root is held; defaults to printing the uid
+        #[arg(long)]
+        exec: Option<String>,
+    },
+
+    /// Check that the KernelPatch supercall channel answers (jailbreak bring-up)
+    KpHello {
+        /// superkey the kernel was built with
+        #[arg(long)]
+        key: String,
+        /// uid to issue the call as: the kernel authorises by uid, so this has to be
+        /// the manager app's uid, not root
+        #[arg(long)]
+        uid: Option<u32>,
+        /// manager package; its uid is looked up in /data/system/packages.list when
+        /// --uid is omitted
+        #[arg(long)]
+        package: Option<String>,
+    },
+
+    /// Report which of a module's undefined symbols this kernel lacks (read-only)
+    KsymCheck {
+        /// kernel module path
+        module: PathBuf,
+    },
+
     /// Emulate system reboot (keep runtime-loaded modules active)
     SoftReboot,
 
@@ -83,6 +117,30 @@ enum Commands {
 
     /// MagiskPolicy - SELinux Policy Patch Tool
     Sepolicy(crate::sepolicy::Args),
+
+    /// Watch kernel su prompt requests and start the manager's confirmation activity
+    ///
+    /// Kept in the daemon rather than the app: this process is root, so `am start`
+    /// is not subject to the background-activity restrictions that make a
+    /// foreground-service launch unreliable (and it is what Magisk's magiskd does).
+    SuPrompt {
+        /// manager package name; <package>.su.SuPromptActivity is started
+        #[arg(long)]
+        package: String,
+        /// uid of the manager app.
+        ///
+        /// `am start` must run as that uid: the activity is not exported, so a
+        /// launch from this daemon's own uid (0) is refused by ActivityManager
+        /// with "Permission Denial ... not exported". Running as the app's uid
+        /// makes it a same-uid start, which is allowed, and keeps the activity
+        /// unexported so no other app can pop a confirmation for a pid of its
+        /// choosing.
+        #[arg(long)]
+        uid: Option<u32>,
+        /// polling interval in milliseconds
+        #[arg(long, default_value_t = 300)]
+        interval: u64,
+    },
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -240,8 +298,15 @@ pub fn run() -> Result<()> {
         Commands::UidListener => event::start_uid_listener(),
 
         Commands::Insmod { module, params } => insmod::insmod(&module, &params),
+    Commands::SuTest { key, exec } => supercall::su_test(&key, exec.as_deref()),
+    Commands::KpHello { key, uid, package } => supercall::kp_hello(&key, uid, package.as_deref()),
+    Commands::KsymCheck { module } => insmod::ksym_check(&module),
 
         Commands::SoftReboot => event::soft_reboot(cli.superkey),
+
+        Commands::SuPrompt { package, uid, interval } => {
+            su_prompt::run(cli.superkey, &package, uid, interval)
+        }
 
         Commands::LateLoad {
             module,

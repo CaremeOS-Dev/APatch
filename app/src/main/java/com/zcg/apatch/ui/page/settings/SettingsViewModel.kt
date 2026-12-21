@@ -25,7 +25,8 @@ import com.zcg.apatch.apApp
 import com.zcg.apatch.data.repository.SettingsRepository
 import com.zcg.apatch.data.repository.SettingsRepositoryImpl
 import com.zcg.apatch.su.SuPromptBootReceiver
-import com.zcg.apatch.su.SuRequestService
+import com.zcg.apatch.su.SuPromptDaemon
+import com.zcg.apatch.su.SuPromptPrefs
 import com.zcg.apatch.util.APConfig
 import com.zcg.apatch.util.getKernelVersionCode
 import com.zcg.apatch.util.isGkiKernel
@@ -154,7 +155,8 @@ class SettingsViewModel(
      * SU 请求弹窗确认：把授权从内核白名单改为运行时询问。
      *
      * 内核侧由 su_prompt feature 开关控制（Natives.controlFeature），用户选择记在
-     * SharedPreferences 里供开机恢复；弹出确认窗口由 SuRequestService 轮询内核请求。
+     * SharedPreferences 里供开机恢复；确认框由 root 守护进程 `apd su-prompt` 拉起
+     * （SuPromptDaemon），App 侧不轮询、不起前台服务。
      */
     fun setSuPromptEnabled(enabled: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -163,17 +165,75 @@ class SettingsViewModel(
                 APApplication.sharedPreferences.edit {
                     putBoolean(SuPromptBootReceiver.KEY_SU_PROMPT_ENABLED, enabled)
                 }
-                if (enabled) {
-                    SuRequestService.start(apApp)
+                val up = if (enabled) {
+                    // restore() also re-syncs su_prompt_timeout and (re)starts the daemon.
+                    runCatching { SuPromptDaemon.restore(apApp) }.getOrDefault(false)
                 } else {
-                    SuRequestService.stop(apApp)
+                    runCatching { SuPromptDaemon.stop() }.getOrDefault(false)
                 }
-                _uiState.update { it.copy(suPromptEnabled = enabled) }
+                _uiState.update { it.copy(suPromptEnabled = enabled, suPromptDaemonRunning = up) }
+            }
+        }
+    }
+
+    /** 超时策略：没人应答时自动允许（true）还是拒绝（false）。 */
+    fun setSuPromptTimeoutAllows(allow: Boolean) {
+        SuPromptPrefs.setTimeoutAllows(apApp, allow)
+        _uiState.update { it.copy(suPromptTimeoutAllows = allow) }
+        viewModelScope.launch(Dispatchers.IO) {
+            // 同步给内核：0=拒绝 1=允许
+            Natives.controlFeature("su_prompt_timeout", allow)
+        }
+    }
+
+    /** 倒计时长度（5 或 10 秒；内核等待上限 10 秒，弹窗实际取 min(值, 9)）。 */
+    fun setSuPromptTimeoutSeconds(seconds: Int) {
+        SuPromptPrefs.setTimeoutSeconds(apApp, seconds)
+        _uiState.update { it.copy(suPromptTimeoutSeconds = seconds) }
+    }
+
+    /** 手动重启授权守护进程（apd su-prompt）。 */
+    fun restartSuPromptDaemon() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val up = runCatching { SuPromptDaemon.restart(apApp) }.getOrDefault(false)
+            _uiState.update { it.copy(suPromptDaemonRunning = up) }
+        }
+    }
+
+    /** 读取内核 which 探针计数（只读；-1 = 尚未读取）。 */
+    fun refreshSuPromptProbeStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val probe = runCatching { Natives.controlFeature("su_probe_status", -1) }.getOrDefault(-1L)
+            _uiState.update { it.copy(suPromptProbeStatus = probe) }
+        }
+    }
+
+    /** 页面进入时刷新 su prompt 的本地偏好 + 守护进程/探针状态（有 root 调用，放 IO）。 */
+    private fun refreshSuPromptState() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val enabled = runCatching {
+                APApplication.sharedPreferences.getBoolean(
+                    SuPromptBootReceiver.KEY_SU_PROMPT_ENABLED, false
+                )
+            }.getOrDefault(false)
+            val timeoutAllows = runCatching { SuPromptPrefs.timeoutAllows(apApp) }.getOrDefault(false)
+            val timeoutSeconds = runCatching { SuPromptPrefs.timeoutSeconds(apApp) }.getOrDefault(10)
+            val daemonUp = runCatching { SuPromptDaemon.isRunning() }.getOrDefault(false)
+            val probe = runCatching { Natives.controlFeature("su_probe_status", -1) }.getOrDefault(-1L)
+            _uiState.update {
+                it.copy(
+                    suPromptEnabled = enabled,
+                    suPromptTimeoutAllows = timeoutAllows,
+                    suPromptTimeoutSeconds = timeoutSeconds,
+                    suPromptDaemonRunning = daemonUp,
+                    suPromptProbeStatus = probe,
+                )
             }
         }
     }
 
     fun refreshConfigSettings() {
+        refreshSuPromptState()
         viewModelScope.launch(Dispatchers.IO) {
             val config = APConfig.readAll()
             val mode = SelinuxMode.fromConfigValue(config[APConfig.KEY_SELINUX_MODE])

@@ -132,6 +132,14 @@ fun SuperUserScreenAPatch(
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (uiState.deniedUids.isNotEmpty()) {
+                    item(key = "denied-uids") {
+                        DeniedUidsSection(
+                            deniedUids = uiState.deniedUids,
+                            onRemove = { uid -> viewModel.removeDeniedUid(uid) }
+                        )
+                    }
+                }
                 if (uiState.filteredApps.isNotEmpty()) {
                     items(
                         items = uiState.filteredApps,

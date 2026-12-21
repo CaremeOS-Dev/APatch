@@ -58,6 +58,20 @@
     <string name="settings_check_update_summary">Automatically check for updates when opening the app</string>
     <string name="settings_su_prompt">SU prompt confirmation</string>
     <string name="settings_su_prompt_summary">When enabled, apps not on the allowlist must be confirmed manually to get root, instead of plain allowlist authorization.</string>
+    <string name="settings_su_prompt_timeout_allow">Auto-allow on timeout</string>
+    <string name="settings_su_prompt_timeout_allow_summary">If nobody answers before the countdown ends, allow automatically (not added to the allowlist).</string>
+    <string name="settings_su_prompt_timeout_deny_summary">If nobody answers before the countdown ends, deny automatically (not added to the denylist).</string>
+    <string name="settings_su_prompt_seconds">Countdown: %1$d s</string>
+    <string name="settings_su_prompt_seconds_summary">How long the prompt waits before timing out; the kernel waits at most 10 s (anything above 9 s counts as 9 s).</string>
+    <string name="settings_su_prompt_daemon">SU prompt daemon</string>
+    <string name="settings_su_prompt_daemon_running">Running: requests pop up directly over the current screen.</string>
+    <string name="settings_su_prompt_daemon_stopped">Not running: tap to start (root required).</string>
+    <string name="settings_su_prompt_probe">which probe status</string>
+    <string name="settings_su_prompt_probe_refresh">Tap to refresh</string>
+    <string name="settings_su_prompt_probe_disabled">Disabled: putname was not resolved in the kernel (avoids leaking).</string>
+    <string name="settings_su_prompt_probe_working">Working: intercepted %1$d su queries.</string>
+    <string name="su_denied_header">Denied (will not be asked again)</string>
+    <string name="su_denied_remove">Remove</string>
 
     <string name="home_learn_apatch">Learn APatch</string>
     <string name="home_click_to_learn_apatch">Learn about the features of APatch and how to use</string>

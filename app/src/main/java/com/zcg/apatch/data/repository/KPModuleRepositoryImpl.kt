@@ -64,13 +64,18 @@ object KPModuleRepositoryImpl : KPModuleRepository {
             "find ${APApplication.KPMS_DIR} -mindepth 1 -maxdepth 1 -type d -print"
         ).out.map(String::trim).filter(String::isNotBlank)
 
+        // kptools directly from the APK's native lib dir: it does not depend on the
+        // manager's install step having copied /data/adb/ap/bin/kptools (which used the
+        // restricted system cp on the XTC ROMs).
+        val kptools = "${apApp.applicationInfo.nativeLibraryDir}/libkptools.so"
+
         dirs.forEach { path ->
             val dirName = path.substringAfterLast('/')
             val id = safeKpmModuleId(dirName)
             val file = "$path/$dirName.kpm"
             val disabled = rootShellForResult("[ -e '$path/disable' ]").isSuccess
             val parsed = parseKpmInfo(
-                rootShellForResult("${APApplication.APATCH_BIN_FOLDER}kptools -l -M '$file'")
+                rootShellForResult("$kptools -l -M '$file'")
                     .out.joinToString("\n"),
                 fallbackId = dirName
             ) ?: KPModel.KPMInfo(
@@ -170,7 +175,7 @@ object KPModuleRepositoryImpl : KPModuleRepository {
                 } ?: return@withContext -1
 
                 val infoResult = rootShellForResult(
-                    "${APApplication.APATCH_BIN_FOLDER}kptools -l -M '${temp.path}'"
+                    "${apApp.applicationInfo.nativeLibraryDir}/libkptools.so -l -M '${temp.path}'"
                 )
                 if (!infoResult.isSuccess) return@withContext -2
                 val section = Ini(StringReader(infoResult.out.joinToString("\n")))["kpm"]
@@ -181,8 +186,11 @@ object KPModuleRepositoryImpl : KPModuleRepository {
                 val id = safeKpmModuleId(name)
                 val dir = "${APApplication.KPMS_DIR}$id"
                 val destination = "$dir/$id.kpm"
+                // mkdir/cp/mv from the bundled busybox: the vendor toybox cp refuses
+                // some paths (including /data/adb/ap) on the XTC ROMs.
+                val bb = APApplication.BUSYBOX_EXEC
                 val result = rootShellForResult(
-                    "mkdir -p '$dir' && cp -f '${temp.path}' '$destination.tmp' && mv -f '$destination.tmp' '$destination'"
+                    "$bb mkdir -p '$dir' && $bb cp -f '${temp.path}' '$destination.tmp' && $bb mv -f '$destination.tmp' '$destination'"
                 )
                 if (!result.isSuccess) return@withContext -5
 
@@ -203,14 +211,15 @@ object KPModuleRepositoryImpl : KPModuleRepository {
         withContext(Dispatchers.IO) {
             val safe = safeKpmModuleId(id)
             val dir = "${APApplication.KPMS_DIR}$safe"
-            rootShellForResult("rm -rf '$dir' && test ! -e '$dir'").isSuccess
+            rootShellForResult("${APApplication.BUSYBOX_EXEC} rm -rf '$dir' && test ! -e '$dir'").isSuccess
         }
 
     override suspend fun setModuleDisabled(id: String, disabled: Boolean): Boolean =
         withContext(Dispatchers.IO) {
             val safe = safeKpmModuleId(id)
             val marker = "${APApplication.KPMS_DIR}$safe/disable"
-            val command = if (disabled) "touch '$marker'" else "rm -f '$marker'"
+            val bb = APApplication.BUSYBOX_EXEC
+            val command = if (disabled) "$bb touch '$marker'" else "$bb rm -f '$marker'"
             rootShellForResult(command).isSuccess
         }
 }

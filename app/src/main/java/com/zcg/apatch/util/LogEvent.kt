@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.system.Os
 import com.topjohnwu.superuser.ShellUtils
+import com.zcg.apatch.APApplication
 import java.io.File
 import java.io.FileWriter
 import java.io.PrintWriter
@@ -50,9 +51,11 @@ fun getBugreportFile(context: Context): File {
         shell.newJob().add("cat /proc/cpuinfo > ${cpuinfoFile.absolutePath}").exec()
         shell.newJob().add("cat /proc/cmdline > ${cmdlineFile.absolutePath}").exec()
         shell.newJob().add("ls -alRZ /data/adb > ${apFileTree.absolutePath}").exec()
-        shell.newJob().add("cp /data/system/packages.list ${appListFile.absolutePath}").exec()
+        // Copy through the bundled busybox: the vendor toybox cp is restricted.
+        val bb = APApplication.BUSYBOX_EXEC
+        shell.newJob().add("$bb cp /data/system/packages.list ${appListFile.absolutePath}").exec()
         shell.newJob().add("getprop > ${propFile.absolutePath}").exec()
-        shell.newJob().add("cp /data/adb/ap/package_config ${packageConfigFile.absolutePath}").exec()
+        shell.newJob().add("$bb cp /data/adb/ap/package_config ${packageConfigFile.absolutePath}").exec()
         shell.newJob().add("zcat /proc/config.gz > ${kernelConfig.absolutePath}").exec()
 
         val selinux = ShellUtils.fastCmd(shell, "getenforce")
@@ -96,8 +99,8 @@ fun getBugreportFile(context: Context): File {
 
         shell.newJob().add("tar czf ${targetFile.absolutePath} -C ${bugreportDir.absolutePath} .")
             .exec()
-        shell.newJob().add("rm -rf ${bugreportDir.absolutePath}").exec()
-        shell.newJob().add("chmod 0644 ${targetFile.absolutePath}").exec()
+        shell.newJob().add("$bb rm -rf ${bugreportDir.absolutePath}").exec()
+        shell.newJob().add("$bb chmod 0644 ${targetFile.absolutePath}").exec()
 
         targetFile
     }

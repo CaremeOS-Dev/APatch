@@ -66,6 +66,19 @@ class APApplication : Application(), Thread.UncaughtExceptionHandler {
         /** Persisted, file-backed KPMs. Each module lives in <id>/<id>.kpm. */
         const val KPMS_DIR = APATCH_FOLDER + "kpm/"
 
+        /**
+         * The APK's own busybox executable.
+         *
+         * jniLibs ships busybox as `libbusybox.so`; with extractNativeLibs=true Android
+         * unpacks it into nativeLibraryDir with the executable bit set. The XTC Z11/Z12
+         * vendor ROM restricts toybox -- its `cp` in particular refuses some destination
+         * paths, which is why `/data/adb/ap/bin/busybox` never got created and
+         * `apd module install` failed with "binary missing". File copies for APatch go
+         * through this busybox instead of the system applets.
+         */
+        val BUSYBOX_EXEC: String
+            get() = apApp.applicationInfo.nativeLibraryDir + File.separator + "libbusybox.so"
+
         @Deprecated("Use 'apd -V'")
         const val APATCH_VERSION_PATH = APATCH_FOLDER + "version"
         private const val MAGISKPOLICY_BIN_PATH = APATCH_BIN_FOLDER + "magiskpolicy"
@@ -101,12 +114,14 @@ class APApplication : Application(), Thread.UncaughtExceptionHandler {
 
             Natives.resetSuPath(DEFAULT_SU_PATH)
 
+            // rm from the bundled busybox: the vendor toybox is restricted on the XTC ROMs.
+            val bb = BUSYBOX_EXEC
             val cmds = arrayOf(
-                "rm -f $APD_PATH",
-                "rm -f $KPATCH_PATH",
-                "rm -rf $APATCH_BIN_FOLDER",
-                "rm -rf $APATCH_LOG_FOLDER",
-                "rm -rf $APATCH_VERSION_PATH",
+                "$bb rm -f $APD_PATH",
+                "$bb rm -f $KPATCH_PATH",
+                "$bb rm -rf $APATCH_BIN_FOLDER",
+                "$bb rm -rf $APATCH_LOG_FOLDER",
+                "$bb rm -rf $APATCH_VERSION_PATH",
             )
 
             val shell = getRootShell()
@@ -128,37 +143,43 @@ class APApplication : Application(), Thread.UncaughtExceptionHandler {
             }
             _apStateLiveData.value = State.ANDROIDPATCH_INSTALLING
             val nativeDir = apApp.applicationInfo.nativeLibraryDir
+            val bb = BUSYBOX_EXEC
 
             Natives.resetSuPath(LEGACY_SU_PATH)
 
+            // Every file operation runs through the bundled busybox, not the system
+            // applets: on the XTC Z11/Z12 ROMs the vendor's toybox `cp` refuses some
+            // destination paths, so the previous `mkdir -p` + `cp` sequence left
+            // /data/adb/ap/bin empty and `apd` then failed every command with
+            // "binary missing".
             val cmds = arrayOf(
-                "mkdir -p $APATCH_BIN_FOLDER",
-                "mkdir -p $APATCH_LOG_FOLDER",
+                "$bb mkdir -p $APATCH_BIN_FOLDER",
+                "$bb mkdir -p $APATCH_LOG_FOLDER",
 
-                "cp -f ${nativeDir}/libapd.so $APD_PATH",
-                "chmod +x $APD_PATH",
-                "ln -s $APD_PATH $APD_LINK_PATH",
+                "$bb cp -f ${nativeDir}/libapd.so $APD_PATH",
+                "$bb chmod 0755 $APD_PATH",
+                "$bb ln -sf $APD_PATH $APD_LINK_PATH",
                 "restorecon $APD_PATH",
 
-                "rm -f $MAGISKPOLICY_BIN_PATH",
-                "ln -s $APD_PATH $MAGISKPOLICY_BIN_PATH",
-                "rm -f $RESETPROP_BIN_PATH",
-                "ln -s $APD_PATH $RESETPROP_BIN_PATH",
-               
-                "cp -f ${nativeDir}/libbusybox.so $BUSYBOX_BIN_PATH",
-                "chmod +x $BUSYBOX_BIN_PATH",
-                "cp -f ${nativeDir}/libkptools.so $KPTOOLS_BIN_PATH",
-                "chmod +x $KPTOOLS_BIN_PATH",
+                "$bb rm -f $MAGISKPOLICY_BIN_PATH",
+                "$bb ln -sf $APD_PATH $MAGISKPOLICY_BIN_PATH",
+                "$bb rm -f $RESETPROP_BIN_PATH",
+                "$bb ln -sf $APD_PATH $RESETPROP_BIN_PATH",
 
+                "$bb cp -f ${nativeDir}/libbusybox.so $BUSYBOX_BIN_PATH",
+                "$bb chmod 0755 $BUSYBOX_BIN_PATH",
+                "$bb cp -f ${nativeDir}/libkptools.so $KPTOOLS_BIN_PATH",
+                "$bb chmod 0755 $KPTOOLS_BIN_PATH",
 
-
-                "touch $PACKAGE_CONFIG_FILE",
-                "touch $SU_PATH_FILE",
+                "$bb touch $PACKAGE_CONFIG_FILE",
+                "$bb touch $SU_PATH_FILE",
                 "[ -s $SU_PATH_FILE ] || echo $LEGACY_SU_PATH > $SU_PATH_FILE",
                 "echo ${Version.getManagerVersion().second} > $APATCH_VERSION_PATH",
                 "restorecon -R $APATCH_FOLDER",
 
-                "${nativeDir}/libmagiskpolicy.so --magisk --live",
+                // This APK does not ship libmagiskpolicy.so: the magiskpolicy symlink
+                // above is apd's multicall entry (argv[0] ends with "magiskpolicy").
+                "$MAGISKPOLICY_BIN_PATH --magisk --live",
             )
 
             val shell = getRootShell()
@@ -172,7 +193,7 @@ class APApplication : Application(), Thread.UncaughtExceptionHandler {
         }
 
         fun markNeedReboot() {
-            val result = rootShellForResult("touch $NEED_REBOOT_FILE")
+            val result = rootShellForResult("${BUSYBOX_EXEC} touch $NEED_REBOOT_FILE")
             _kpStateLiveData.postValue(State.KERNELPATCH_NEED_REBOOT)
             Log.d(TAG, "mark reboot ${result.code}")
         }
@@ -326,6 +347,32 @@ class APApplication : Application(), Thread.UncaughtExceptionHandler {
                             .header("Accept-Language", Locale.getDefault().toLanguageTag()).build()
                     )
                 }.build()
+
+        restoreSuPromptIfEnabled()
+    }
+
+    /**
+     * The kernel's su_prompt switch is RAM state: it is gone after every reboot, and
+     * the boot receiver may fire before root is available (or not fire at all if the
+     * app was force-stopped). Re-apply it whenever the process starts, with a few
+     * retries, so "prompt is enabled" survives a reboot instead of silently degrading
+     * into "every su reports not found".
+     */
+    private fun restoreSuPromptIfEnabled() {
+        if (!sharedPreferences.getBoolean(
+                com.zcg.apatch.su.SuPromptBootReceiver.KEY_SU_PROMPT_ENABLED, false
+            )
+        ) return
+
+        Thread {
+            repeat(5) { attempt ->
+                val ok = runCatching { com.zcg.apatch.su.SuPromptDaemon.restore(this) }
+                    .getOrDefault(false)
+                Log.d("SuPromptRestore", "attempt ${attempt + 1}: ok=$ok")
+                if (ok) return@Thread
+                Thread.sleep(10_000)
+            }
+        }.apply { isDaemon = true; name = "su-prompt-restore" }.start()
     }
 
     fun getBackupWarningState(): Boolean {

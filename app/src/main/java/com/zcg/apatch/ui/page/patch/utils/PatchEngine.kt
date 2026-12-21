@@ -437,10 +437,12 @@ class PatchEngine(
         }
         val result = shell.newJob().add(
             "export ASH_STANDALONE=1", "cd $patchDir",
-            "cp /data/adb/ap/ori.img new-boot.img",
+            // ./busybox is the APK's busybox symlinked into patchDir; the vendor toybox
+            // cp cannot copy into every path on the XTC ROMs.
+            "./busybox cp /data/adb/ap/ori.img new-boot.img",
             "./busybox sh ./boot_unpatch.sh $bootDev",
-            "rm -f ${APApplication.APD_PATH}",
-            "rm -rf ${APApplication.APATCH_FOLDER}"
+            "./busybox rm -f ${APApplication.APD_PATH}",
+            "./busybox rm -rf ${APApplication.APATCH_FOLDER}"
         ).to(logs, stderr).exec()
 
         if (result.isSuccess) {
@@ -549,7 +551,7 @@ class PatchEngine(
             APApplication.markNeedReboot()
         } else if (mode == PatchMode.INSTALL_TO_NEXT_SLOT) {
             logs.add("- Connecting boot hal...")
-            val bootctlStatus = shell.newJob().add("cd $patchDir", "chmod 0777 $patchDir/bootctl", "./bootctl hal-info").to(logs, logs).exec()
+            val bootctlStatus = shell.newJob().add("cd $patchDir", "./busybox chmod 0777 ./bootctl", "./bootctl hal-info").to(logs, logs).exec()
             if (!bootctlStatus.isSuccess) {
                 logs.add("[X] Failed to connect to boot hal, you may need switch slot manually")
             } else {
@@ -562,9 +564,12 @@ class PatchEngine(
                     logs.add("- Switch done")
                     logs.add("- Writing boot marker script...")
                     val deBootctl = "${APApplication.APATCH_BIN_FOLDER}bootctl"
+                    // mkdir/cp/rm/chmod/chown go through the bundled busybox: the vendor
+                    // toybox cannot copy into /data/adb on the XTC ROMs.
+                    val bb = APApplication.BUSYBOX_EXEC
                     val markBootableScript = shell.newJob().add(
-                        "mkdir -p /data/adb/post-fs-data.d && rm -rf /data/adb/post-fs-data.d/post_ota.sh && touch /data/adb/post-fs-data.d/post_ota.sh",
-                        "cp -L $patchDir/bootctl $deBootctl && chmod 0777 $deBootctl",
+                        "$bb mkdir -p /data/adb/post-fs-data.d && $bb rm -rf /data/adb/post-fs-data.d/post_ota.sh && $bb touch /data/adb/post-fs-data.d/post_ota.sh",
+                        "$bb cp -L $patchDir/bootctl $deBootctl && $bb chmod 0777 $deBootctl",
                         "echo \"chmod 0777 $deBootctl\" > /data/adb/post-fs-data.d/post_ota.sh",
                         "echo \"chown root:root $deBootctl\" >> /data/adb/post-fs-data.d/post_ota.sh",
                         "echo \"$deBootctl mark-boot-successful\" >> /data/adb/post-fs-data.d/post_ota.sh",
@@ -572,8 +577,8 @@ class PatchEngine(
                         "echo \"rm -rf $patchDir\" >> /data/adb/post-fs-data.d/post_ota.sh",
                         "echo >> /data/adb/post-fs-data.d/post_ota.sh",
                         "echo \"rm -f /data/adb/post-fs-data.d/post_ota.sh\" >> /data/adb/post-fs-data.d/post_ota.sh",
-                        "chmod 0777 /data/adb/post-fs-data.d/post_ota.sh",
-                        "chown root:root /data/adb/post-fs-data.d/post_ota.sh",
+                        "$bb chmod 0777 /data/adb/post-fs-data.d/post_ota.sh",
+                        "$bb chown root:root /data/adb/post-fs-data.d/post_ota.sh",
                     ).to(logs, logs).exec()
                     if (markBootableScript.isSuccess) logs.add("- Boot marker script write done")
                     else logs.add("[X] Boot marker scripts write failed")

@@ -124,7 +124,7 @@ fun SuperUserScreenMiuix(
             ) {
                 val appList = uiState.filteredApps
                 val showError = appList.isEmpty() && uiState.error != null
-                if (appList.isNotEmpty() || showError) {
+                if (appList.isNotEmpty() || showError || uiState.deniedUids.isNotEmpty()) {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -139,6 +139,14 @@ fun SuperUserScreenMiuix(
                             end = innerPadding.calculateEndPadding(LocalLayoutDirection.current)
                         )
                     ) {
+                        if (uiState.deniedUids.isNotEmpty()) {
+                            item(key = "denied-uids") {
+                                DeniedUidsSection(
+                                    deniedUids = uiState.deniedUids,
+                                    onRemove = { uid -> viewModel.removeDeniedUid(uid) }
+                                )
+                            }
+                        }
                         if (showError) {
                             item {
                                 Box(

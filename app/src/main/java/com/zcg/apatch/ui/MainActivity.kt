@@ -34,8 +34,10 @@ import com.zcg.apatch.ui.navigation.Navigator
 import com.zcg.apatch.ui.page.theme.pageScale
 import com.zcg.apatch.ui.theme.APatchAppTheme
 import com.zcg.apatch.ui.theme.AppThemeSettings
+import com.zcg.apatch.ui.theme.ScreenDensity
 import com.zcg.apatch.ui.theme.blurEnabled
 import com.zcg.apatch.ui.theme.readColorMode
+import com.zcg.apatch.util.AutofillCompat
 import com.zcg.apatch.util.ui.applyAppLocale
 
 
@@ -47,8 +49,19 @@ open class MainActivity : ComponentActivity() {
     private val incomingIntents = Channel<Intent>(Channel.BUFFERED)
 
     override fun attachBaseContext(newBase: android.content.Context) {
-        super.attachBaseContext(applyAppLocale(newBase))
+        // 320x360 @320dpi 上按 200dpi 渲染（详见 ScreenDensity）；系统密度不变。
+        // applyAppLocale 负责语言、ScreenDensity 负责逻辑密度：先包密度，再套 locale。
+        super.attachBaseContext(applyAppLocale(ScreenDensity.wrap(newBase)))
     }
+
+    // Some vendor ROMs (Android 11 on the XTC watches) removed the autofill system
+    // service. Compose still asks for an AutofillManager and throws when the lookup is
+    // null, so hand it an unbound one -- see AutofillCompat.
+    override fun getSystemServiceName(serviceClass: Class<*>): String? =
+        AutofillCompat.serviceName(serviceClass, super.getSystemServiceName(serviceClass))
+
+    override fun getSystemService(name: String): Any? =
+        AutofillCompat.service(this, name, super.getSystemService(name))
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)

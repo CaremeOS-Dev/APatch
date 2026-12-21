@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import com.zcg.apatch.APApplication
+import com.zcg.apatch.Natives
 import com.zcg.apatch.apApp
 import com.zcg.apatch.data.AppInfo
 import com.zcg.apatch.data.AppRepository
@@ -118,6 +119,23 @@ class SuperUserViewModel(
                     error = result.exceptionOrNull()
                 ).withVisibleApps(resort = true)
             }
+            refreshDeniedUids()
+        }
+    }
+
+    /** 被用户明确拒绝过的 uid（内核 kstorage group 3）。只展示与解除，不做批量操作。 */
+    private fun refreshDeniedUids() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val uids = runCatching { Natives.suDenyList() }.getOrDefault(intArrayOf()).toList()
+            _uiState.update { it.copy(deniedUids = uids) }
+        }
+    }
+
+    /** 解除某个 uid 的黑名单，下次 su 会重新弹窗。 */
+    fun removeDeniedUid(uid: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { Natives.suDenyRemove(uid) }
+            refreshDeniedUids()
         }
     }
 

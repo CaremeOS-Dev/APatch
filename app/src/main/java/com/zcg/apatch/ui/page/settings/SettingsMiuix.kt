@@ -16,9 +16,13 @@ import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Commit
 import androidx.compose.material.icons.filled.DeveloperMode
 import androidx.compose.material.icons.filled.Engineering
+import androidx.compose.material.icons.filled.HourglassBottom
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SupervisorAccount
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Troubleshoot
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Palette
@@ -134,6 +138,58 @@ fun SettingScreenMiuix(
                                     )
                                 }
                             }
+                        )
+                    }
+
+                    // SU prompt: timeout policy + daemon/probe status (fork)
+                    if (uiState.isKpatchReady && uiState.isApatchReady) {
+                        SwitchItem(
+                            title = stringResource(R.string.settings_su_prompt_timeout_allow),
+                            summary = stringResource(
+                                if (uiState.suPromptTimeoutAllows)
+                                    R.string.settings_su_prompt_timeout_allow_summary
+                                else R.string.settings_su_prompt_timeout_deny_summary
+                            ),
+                            icon = Icons.Filled.Timer,
+                            checked = uiState.suPromptTimeoutAllows,
+                            onCheckedChange = { viewModel.setSuPromptTimeoutAllows(it) }
+                        )
+                        SwitchItem(
+                            title = stringResource(
+                                R.string.settings_su_prompt_seconds,
+                                uiState.suPromptTimeoutSeconds
+                            ),
+                            summary = stringResource(R.string.settings_su_prompt_seconds_summary),
+                            icon = Icons.Filled.HourglassBottom,
+                            checked = uiState.suPromptTimeoutSeconds == 10,
+                            onCheckedChange = { longer ->
+                                viewModel.setSuPromptTimeoutSeconds(if (longer) 10 else 5)
+                            }
+                        )
+                        ArrowItem(
+                            title = stringResource(R.string.settings_su_prompt_daemon),
+                            summary = stringResource(
+                                if (uiState.suPromptDaemonRunning)
+                                    R.string.settings_su_prompt_daemon_running
+                                else R.string.settings_su_prompt_daemon_stopped
+                            ),
+                            icon = Icons.Filled.SupervisorAccount,
+                            onClick = { viewModel.restartSuPromptDaemon() }
+                        )
+                        ArrowItem(
+                            title = stringResource(R.string.settings_su_prompt_probe),
+                            summary = when {
+                                uiState.suPromptProbeStatus < 0 ->
+                                    stringResource(R.string.settings_su_prompt_probe_refresh)
+                                uiState.suPromptProbeStatus and 1L == 1L ->
+                                    stringResource(R.string.settings_su_prompt_probe_disabled)
+                                else -> stringResource(
+                                    R.string.settings_su_prompt_probe_working,
+                                    (uiState.suPromptProbeStatus shr 8).toInt()
+                                )
+                            },
+                            icon = Icons.Filled.Troubleshoot,
+                            onClick = { viewModel.refreshSuPromptProbeStatus() }
                         )
                     }
 

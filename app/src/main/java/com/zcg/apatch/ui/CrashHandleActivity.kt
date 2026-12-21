@@ -10,8 +10,17 @@ import com.zcg.apatch.ui.page.crash.CrashScreen
 import com.zcg.apatch.ui.page.crash.buildCrashLog
 import com.zcg.apatch.ui.theme.APatchAppTheme
 import com.zcg.apatch.ui.theme.readAppThemeSettings
+import com.zcg.apatch.util.AutofillCompat
 
 class CrashHandleActivity : ComponentActivity() {
+
+    // The crash screen is Compose too; on ROMs without the autofill service the Compose
+    // autofill lookup is null and throws. See AutofillCompat.
+    override fun getSystemServiceName(serviceClass: Class<*>): String? =
+        AutofillCompat.serviceName(serviceClass, super.getSystemServiceName(serviceClass))
+
+    override fun getSystemService(name: String): Any? =
+        AutofillCompat.service(this, name, super.getSystemService(name))
 
     override fun onCreate(savedInstanceState: Bundle?) {
 

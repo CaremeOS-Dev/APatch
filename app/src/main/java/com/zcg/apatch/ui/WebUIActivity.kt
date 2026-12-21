@@ -59,6 +59,7 @@ import com.zcg.apatch.ui.webui.SuFilePathHandler
 import com.zcg.apatch.ui.webui.WebUIDownloadInterface
 import com.zcg.apatch.ui.webui.WebUIEvent
 import com.zcg.apatch.ui.webui.WebViewInterface
+import com.zcg.apatch.util.AutofillCompat
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -66,6 +67,14 @@ import java.io.File
 
 @SuppressLint("SetJavaScriptEnabled")
 class WebUIActivity : ComponentActivity() {
+    // Compose asks for an AutofillManager; on ROMs that removed the autofill service the
+    // lookup is null and Compose throws. See AutofillCompat.
+    override fun getSystemServiceName(serviceClass: Class<*>): String? =
+        AutofillCompat.serviceName(serviceClass, super.getSystemServiceName(serviceClass))
+
+    override fun getSystemService(name: String): Any? =
+        AutofillCompat.service(this, name, super.getSystemService(name))
+
     private lateinit var webViewInterface: WebViewInterface
     private var downloadInterface: WebUIDownloadInterface? = null
     private var webView: WebView? = null

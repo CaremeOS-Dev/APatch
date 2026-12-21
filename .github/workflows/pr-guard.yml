@@ -28,15 +28,18 @@ permissions:
 
 env:
   KP_REPO: https://github.com/CaremeOS-Dev/KernelPatch
-  KP_REF: c906860ad0187c5548462b3036b90180703a6ca0
-  KPIMG_MD5: 61dd7e31b1e400eec4d7100793fa6010
+  # fa5a93c = PR #8 (RELRO const-pointer-table fix) on top of PR #7
+  # (avc_denied 32-bit ABI + A32 rename-LSM hook scan); the Z9
+  # hardware-verified 0.14.0 tree.
+  KP_REF: fa5a93c39bc07c710558a7f365abb866da7c32e4
+  KPIMG_MD5: babb71eacf2feaf1ff7ab19cec3a39ac
   # CaremeOS-Dev/CaremePatcher release the shipped libxtcpatch.so are built from
-  # (tag 0.2.0 = af727f4: KernelPatch 0.14.0 kpimg 61dd7e31 + the arm32 image_size
-  # fix; it embeds the same kpimg as assets/kpimg). A changed libxtcpatch.so must
-  # match the per-ABI md5 of that release byte for byte.
-  XTCPATCH_REF: 0.2.0
-  XTCPATCH_ARMV7_MD5: 63ab7068c94a0c3d6632212cc3db8ae6
-  XTCPATCH_ARM64_MD5: 7c595ad295571874a901a52bcec7ac4e
+  # (tag 0.2.1 = fc21b46: KernelPatch fa5a93c kpimg babb71ea + --dry-run; it
+  # embeds the same kpimg as assets/kpimg). A changed libxtcpatch.so must match
+  # the per-ABI md5 of that release byte for byte.
+  XTCPATCH_REF: 0.2.1
+  XTCPATCH_ARMV7_MD5: 6e5e2ebd57d71ba6f9f259f5b523c079
+  XTCPATCH_ARM64_MD5: 877ba5111f9c3cfb2d05c22ea676b512
 
 jobs:
   guard:

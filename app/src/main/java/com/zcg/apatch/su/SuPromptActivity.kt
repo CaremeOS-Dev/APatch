@@ -9,6 +9,8 @@ import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -46,20 +49,32 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import com.zcg.apatch.APApplication
+import com.zcg.apatch.ui.LocalUiMode
+import com.zcg.apatch.ui.UiMode
+import com.zcg.apatch.ui.theme.APatchAppTheme
+import com.zcg.apatch.ui.theme.apatch.APatchTheme
+import com.zcg.apatch.ui.theme.readAppThemeSettings
 import com.zcg.apatch.util.AutofillCompat
 import kotlinx.coroutines.delay
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * su 请求确认弹窗 —— Material 3 Expressive 风格，适配 320x360 dp @ 320dpi。
+ * su 请求确认弹窗 —— 跟随应用自己的 UI 主题（APatch / Miuix），不再用固定的
+ * Material 3 Expressive 深紫配色。适配 320x360 dp @ 320dpi。
  *
- * 视觉：
- *   - 整屏半透明 + 背景模糊（API 31+ 用 window blur，低版本退化为遮罩）；
- *   - 卡片 28dp 圆角、渐变表面、超大字号标题层级；
- *   - 主次按钮用「填充胶囊 vs 文字按钮」区分，而不是描边；
- *   - 颜色取自 M3 Expressive 的 primary/tertiary 调。
+ * 视觉（APatch 模式，Z9 当前使用）：
+ *   - 浅色画布上的白色 20dp 圆角卡片（1dp 细描边 + 轻阴影），深色模式自动切到
+ *     obsidian surface；颜色全部取自 APatchTheme.colors（accent 跟随用户选的
+ *     custom_color，本机是 teal）。
+ *   - 应用图标放在 accentSubtle 圆角方砖里；「请求超级用户权限」是 accent 的
+ *     色块小标签；进度条 / 开关用 accent，最后 3 秒转 warning 橙。
+ *   - 按钮沿用 APatchButton 的语汇：允许 = accent 填充 14dp 圆角，拒绝 =
+ *     surfaceVariant 底 + 细描边；文案用应用字体（本机为系统手写体）。
+ *   - Miuix 模式（ui_mode=miuix）时取 MiuixTheme.colorScheme，同样的结构。
  *
- * 320x360 是这块表的实际可用高度，所以布局用 8dp 网格、字号 9~17sp、
- * 上下 padding 合计不超过 24dp，避免在小屏上被裁掉按钮。
+ * 320x360 是这块表的实际可用高度，字号 10~16sp、上下 padding 合计 24dp，
+ * 避免在小屏上被裁掉按钮。
  *
  * 交互：内核最多等 SU_PROMPT_TIMEOUT_MS(10s)，倒计时抢在它前面到 0；
  * 到 0 按设置里的「超时动作」自动裁决，且【不记住】。记住只发生在用户主动
@@ -126,8 +141,43 @@ class SuPromptActivity : AppCompatActivity() {
         val countdown = SuPromptPrefs.countdownSeconds(this)
 
         setContent {
-            MaterialTheme {
+            val settings = remember { readAppThemeSettings(APApplication.sharedPreferences) }
+            APatchAppTheme(settings) {
+                val palette = if (LocalUiMode.current == UiMode.Miuix) {
+                    val m = MiuixTheme.colorScheme
+                    PromptPalette(
+                        card = m.surface,
+                        text = m.onSurface,
+                        textSecondary = m.onSurface.copy(alpha = 0.64f),
+                        textTertiary = m.onSurface.copy(alpha = 0.45f),
+                        accent = m.primary,
+                        onAccent = m.onPrimary,
+                        accentSubtle = m.primary.copy(alpha = 0.12f),
+                        accentBorder = m.primary.copy(alpha = 0.30f),
+                        track = m.onSurface.copy(alpha = 0.10f),
+                        border = m.onSurface.copy(alpha = 0.12f),
+                        warn = m.error,
+                        scrim = ComposeColor(0x66000000),
+                    )
+                } else {
+                    val c = APatchTheme.colors
+                    PromptPalette(
+                        card = c.surface,
+                        text = c.textPrimary,
+                        textSecondary = c.textSecondary,
+                        textTertiary = c.textTertiary,
+                        accent = c.accent,
+                        onAccent = c.onAccent,
+                        accentSubtle = c.accentSubtle,
+                        accentBorder = c.accentBorder,
+                        track = c.surfaceVariant,
+                        border = c.borderStrong,
+                        warn = c.warning,
+                        scrim = c.scrim,
+                    )
+                }
                 SuPromptCard(
+                    palette = palette,
                     label = label,
                     pkg = pkg,
                     comm = comm,
@@ -169,8 +219,24 @@ class SuPromptActivity : AppCompatActivity() {
     }
 }
 
+private data class PromptPalette(
+    val card: ComposeColor,
+    val text: ComposeColor,
+    val textSecondary: ComposeColor,
+    val textTertiary: ComposeColor,
+    val accent: ComposeColor,
+    val onAccent: ComposeColor,
+    val accentSubtle: ComposeColor,
+    val accentBorder: ComposeColor,
+    val track: ComposeColor,
+    val border: ComposeColor,
+    val warn: ComposeColor,
+    val scrim: ComposeColor,
+)
+
 @Composable
 private fun SuPromptCard(
+    palette: PromptPalette,
     label: String,
     pkg: String,
     comm: String,
@@ -194,35 +260,29 @@ private fun SuPromptCard(
         onTimeout()
     }
 
-    val surface = remember {
-        Brush.verticalGradient(listOf(ComposeColor(0xF21C1B1F), ComposeColor(0xF229282D)))
-    }
-    val primary = ComposeColor(0xFFD0BCFF)
-    val onPrimary = ComposeColor(0xFF381E72)
-    val tertiary = ComposeColor(0xFFFFB4AB)
-    val textHigh = ComposeColor(0xFFF4EFF4)
-    val textLow = ComposeColor(0xA6CAC4D0)
+    val shape = RoundedCornerShape(20.dp)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ComposeColor(0x66000000)),
+            .background(palette.scrim),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .clip(RoundedCornerShape(28.dp))
-                .background(surface)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .clip(shape)
+                .background(palette.card)
+                .border(1.dp, palette.border, shape)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // ---- 头部：图标 + 应用名 -------------------------------------------------
+            // ---- 应用图标：APatch 卡片里的 accentSubtle 圆角方砖 --------------------
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(ComposeColor(0x33FFFFFF)),
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(palette.accentSubtle),
                 contentAlignment = Alignment.Center
             ) {
                 val bmp = remember(icon) { icon?.toBitmap(96, 96)?.asImageBitmap() }
@@ -234,7 +294,7 @@ private fun SuPromptCard(
                         modifier = Modifier.size(30.dp)
                     )
                 } else {
-                    Text("?", fontSize = 18.sp, color = primary, fontWeight = FontWeight.Bold)
+                    Text("?", fontSize = 18.sp, color = palette.accent, fontWeight = FontWeight.Bold)
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -242,7 +302,7 @@ private fun SuPromptCard(
                 text = label,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = textHigh,
+                color = palette.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -250,55 +310,65 @@ private fun SuPromptCard(
             Text(
                 text = if (pkg.isNotEmpty()) pkg else "uid=$uid",
                 fontSize = 10.sp,
-                color = textLow,
+                color = palette.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
 
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "请求超级用户权限",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = ComposeColor(0xFFE6E1E5)
-            )
-            Spacer(Modifier.height(2.dp))
+            // ---- 用途标签：accent 色块小标签（同 APatch 的 tonal chip） --------------
+            Spacer(Modifier.height(7.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.accentSubtle)
+                    .border(1.dp, palette.accentBorder, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "请求超级用户权限",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.accent
+                )
+            }
+            Spacer(Modifier.height(4.dp))
             Text(
                 text = buildString {
                     append("PID $pid")
                     if (comm.isNotBlank()) append(" · $comm")
                 },
-                fontSize = 9.sp,
-                color = textLow,
+                fontSize = 10.sp,
+                color = palette.textTertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
 
-            // ---- 倒计时 ------------------------------------------------------------
+            // ---- 倒计时：accent 进度，最后 3 秒转 warning --------------------------
             Spacer(Modifier.height(8.dp))
+            val barColor = if (remaining <= 3) palette.warn else palette.accent
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(3.dp)
+                    .height(4.dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(ComposeColor(0x33FFFFFF))
+                    .background(palette.track)
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(remaining / countdownSeconds.toFloat())
-                        .height(3.dp)
-                        .background(if (remaining <= 3) tertiary else primary)
+                        .fillMaxWidth(remaining / countdownSeconds.toFloat().coerceAtLeast(1f))
+                        .height(4.dp)
+                        .background(barColor)
                 )
             }
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
                 text = "$remaining 秒后自动" + if (timeoutAllows) "允许" else "拒绝",
-                fontSize = 9.sp,
-                color = textLow
+                fontSize = 10.sp,
+                color = palette.textSecondary
             )
 
             // ---- 记住选择 ----------------------------------------------------------
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -306,45 +376,98 @@ private fun SuPromptCard(
             ) {
                 Text(
                     text = "记住我的选择",
-                    fontSize = 11.sp,
-                    color = ComposeColor(0xFFCAC4D0)
+                    fontSize = 12.sp,
+                    color = palette.text
                 )
-                Switch(
+                PromptSwitch(
                     checked = remember,
                     onCheckedChange = { remember = it },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = onPrimary,
-                        checkedTrackColor = primary
-                    ),
-                    modifier = Modifier.size(width = 44.dp, height = 24.dp)
+                    accent = palette.accent,
+                    onAccent = palette.onAccent,
+                    track = palette.track,
+                    border = palette.border
                 )
             }
 
-            // ---- 按钮 --------------------------------------------------------------
-            Spacer(Modifier.height(6.dp))
+            // ---- 按钮：APatchButton 语汇（Primary 填充 / Secondary 描边） -----------
+            Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                TextButton(
+                PromptButton(
+                    text = "拒绝",
                     onClick = { onDeny(remember) },
                     modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.textButtonColors(contentColor = tertiary)
-                ) {
-                    Text("拒绝", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                }
-                Button(
+                    container = palette.track,
+                    contentColor = palette.text,
+                    borderColor = palette.border
+                )
+                PromptButton(
+                    text = "允许",
                     onClick = { onAllow(remember) },
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = primary,
-                        contentColor = onPrimary
-                    )
-                ) {
-                    Text("允许", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
+                    container = palette.accent,
+                    contentColor = palette.onAccent,
+                    borderColor = null
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun PromptButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    container: ComposeColor,
+    contentColor: ComposeColor,
+    borderColor: ComposeColor?,
+) {
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(container, shape)
+            .then(if (borderColor != null) Modifier.border(1.dp, borderColor, shape) else Modifier)
+            .clickable(onClick = onClick)
+            .padding(vertical = 11.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = contentColor
+        )
+    }
+}
+
+@Composable
+private fun PromptSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    accent: ComposeColor,
+    onAccent: ComposeColor,
+    track: ComposeColor,
+    border: ComposeColor,
+) {
+    Box(
+        modifier = Modifier
+            .size(width = 46.dp, height = 26.dp)
+            .clip(CircleShape)
+            .background(if (checked) accent else track, CircleShape)
+            .border(1.dp, if (checked) ComposeColor.Transparent else border, CircleShape)
+            .clickable { onCheckedChange(!checked) },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(start = if (checked) 22.dp else 3.dp)
+                .size(20.dp)
+                .clip(CircleShape)
+                .background(if (checked) onAccent else ComposeColor.White, CircleShape)
+        )
     }
 }

@@ -152,6 +152,13 @@ class SuperUserViewModel(
     fun toggleSu(app: AppInfo, granted: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             val nativeOk = if (granted) {
+                // Granting is an explicit "allow": drop any remembered DENY
+                // (kernel su deny list, kstorage group 3) first. That record
+                // otherwise outranks the prompt forever: granting and then
+                // revoking the switch still refused su with ENOENT and never
+                // asked again. Best effort: a uid that was never denied simply
+                // has no record, and the return value says nothing useful.
+                runCatching { Natives.suDenyRemove(app.uid) }
                 suRepo.grantSu(app.uid, 0, APApplication.MAGISK_SCONTEXT) == 0L &&
                         suRepo.setUidExclude(app.uid, 0) == 0
             } else {
@@ -178,6 +185,7 @@ class SuperUserViewModel(
             suRepo.changeConfig(newConfig)
             AppRepository.updateLocalConfig(app.uid, newConfig)
             ModuleCountsRefresher.requestRefresh()
+            refreshDeniedUids()
         }
     }
 

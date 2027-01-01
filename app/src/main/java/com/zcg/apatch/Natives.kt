@@ -48,6 +48,19 @@ object Natives {
     @FastNative
     external fun nativeReady(superKey: String): Boolean
 
+    /**
+     * Current runtime superkey reported by the kernel (SUPERCALL_SKEY_GET).
+     * Only a trusted-manager uid can get this without already knowing the key;
+     * it is what root daemons (uid 0) need, because the trusted-uid bypass does
+     * not apply to them. Returns null when the kernel does not answer.
+     */
+    @FastNative
+    private external fun nativeGetSuperKey(superKey: String): String?
+
+    fun getSuperKey(probeKey: String = "su"): String? {
+        return nativeGetSuperKey(probeKey.ifEmpty { "su" })?.takeIf { it.isNotEmpty() }
+    }
+
     @FastNative
     private external fun nativeSuPath(superKey: String): String
 

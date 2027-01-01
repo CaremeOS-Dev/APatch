@@ -7,34 +7,24 @@
 //! That something is this daemon, not the app, for the same reason Magisk's
 //! magiskd does it: this process is root, so `am start` is not subject to the
 //! background-activity restrictions that make a foreground-service launch
-//! unreliable on these ROMs. The activity it starts is plain UI; the daemon keeps
-//! polling and re-launches if the user dismissed it while the request is still
-//! pending.
+//! unreliable on these ROMs. The activity it starts is plain UI.
+//!
+//! One pending pid gets exactly one dialog. SuPromptActivity writes a decision on
+//! every exit path (allow, deny, back, countdown), so a timed relaunch from here
+//! only races the countdown: with the 5 s countdown the retry fired while the
+//! first dialog was still on screen and stacked a second window
+//! (`duplicate layer ... SuPromptActivity#1`). If the activity really dies, the
+//! kernel's bounded wait applies the configured timeout policy and remembers
+//! nothing.
 
 use anyhow::{Context, Result};
 use log::{error, info, warn};
 use std::collections::HashSet;
 use std::process::Command;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::supercall::{self, SuRequest};
-
-/// A pending request whose activity died without answering is retried once, and
-/// not more: two dialogs are enough to cover "the user dismissed it by accident",
-/// while a third would just stack windows over each other.
-const MAX_LAUNCH_PER_REQUEST: u32 = 2;
-/// How long a request may sit unanswered before we stop trying to launch UI.
-const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
-/// Minimum gap between two launches for the same request. The activity needs time
-/// to cold-start; re-launching before that only produces duplicates.
-const RETRY_INTERVAL: Duration = Duration::from_secs(5);
-
-struct Tracked {
-    first_seen: Instant,
-    launches: u32,
-    next_launch_at: Instant,
-}
 
 pub fn run(
     superkey: Option<String>,
@@ -58,7 +48,9 @@ pub fn run(
         );
     }
 
-    let mut tracked: std::collections::HashMap<i32, Tracked> = std::collections::HashMap::new();
+    // Pids for which the dialog has already been launched. The set is pruned to
+    // the requests still pending, so a recycled pid counts as a new request.
+    let mut launched: HashSet<i32> = HashSet::new();
     let mut poll_failures = 0u32;
 
     loop {
@@ -84,33 +76,15 @@ pub fn run(
             }
         };
 
-        let now = Instant::now();
         for req in &reqs {
-            let entry = tracked.entry(req.pid).or_insert_with(|| Tracked {
-                first_seen: now,
-                launches: 0,
-                next_launch_at: now,
-            });
-
-            if now.duration_since(entry.first_seen) > REQUEST_DEADLINE {
-                // Kernel has already timed out; stop bothering the user.
-                continue;
+            if launched.insert(req.pid) {
+                launch_activity(&activity, req, manager_uid);
             }
-            // Deadline-based retry: never block the poll loop (a sleep here would
-            // stall every other pending request and, because the entry survives
-            // between polls, would fire the same dialog three times in a row).
-            if entry.launches >= MAX_LAUNCH_PER_REQUEST || now < entry.next_launch_at {
-                continue;
-            }
-
-            entry.launches += 1;
-            entry.next_launch_at = now + RETRY_INTERVAL;
-            launch_activity(&activity, req, manager_uid);
         }
 
-        // Forget requests that are gone, so the maps do not grow without bound.
+        // Forget requests that are gone, so the set does not grow without bound.
         let live: HashSet<i32> = reqs.iter().map(|r| r.pid).collect();
-        tracked.retain(|pid, _| live.contains(pid));
+        launched.retain(|pid| live.contains(pid));
 
         thread::sleep(Duration::from_millis(interval_ms));
     }

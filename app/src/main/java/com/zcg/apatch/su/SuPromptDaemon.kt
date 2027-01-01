@@ -30,7 +30,14 @@ object SuPromptDaemon {
     // The [s] keeps pgrep/pkill's own command line from matching the pattern.
     private const val MARKER = "[s]u-prompt --package"
 
+    // Boot receiver (`su-prompt-boot`) and Application.onCreate
+    // (`su-prompt-restore`) both call restore() within milliseconds right after
+    // boot. Unserialized, their pkill/nohup sequences interleave and can leave
+    // two daemons polling: one request then gets two dialogs. All daemon
+    // lifecycle operations take this object's monitor so the last restart wins
+    // and exactly one daemon remains.
     /** 守护进程是否在跑。 */
+    @Synchronized
     fun isRunning(): Boolean = try {
         val out = getRootShell().newJob()
             .add("${APApplication.BUSYBOX_EXEC} pgrep -f \"$MARKER\" >/dev/null 2>&1 && echo up || echo down")
@@ -44,6 +51,7 @@ object SuPromptDaemon {
      * 恢复内核状态并确保守护进程在跑。开机 / App 启动 / 开关打开都走这里：
      * 内核的 su_prompt 标志是内存态，每次开机都得重新写一遍。
      */
+    @Synchronized
     fun restore(context: Context): Boolean {
         val app = context.applicationContext
         val prefs = APApplication.sharedPreferences ?: return false
@@ -59,6 +67,7 @@ object SuPromptDaemon {
     }
 
     /** 重启：先杀旧的，再以 root 身份后台拉起一个新的。 */
+    @Synchronized
     fun restart(context: Context): Boolean = try {
         val pkg = context.packageName
         val key = APApplication.superKey
@@ -76,6 +85,7 @@ object SuPromptDaemon {
         false
     }
 
+    @Synchronized
     fun stop(): Boolean = try {
         getRootShell().newJob().add("${APApplication.BUSYBOX_EXEC} pkill -f \"$MARKER\" 2>/dev/null; true")
             .to(ArrayList(), null).exec()

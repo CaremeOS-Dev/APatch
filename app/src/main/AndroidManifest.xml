@@ -116,9 +116,14 @@
         </receiver>
 
         <!-- SU 请求确认弹窗 -->
+        <!-- singleInstance: apd 以 FLAG_ACTIVITY_NEW_TASK 从 root 拉起本 Activity。
+             普通 launchMode 下它会进入管理器自己的 task（堆在 MainActivity 上面），
+             关闭后系统恢复的是管理器主界面而不是刚才发起 su 的应用。singleInstance
+             让它独占一个 task：弹窗结束/取消后，前一个 task（原应用）回到前台。 -->
         <activity
             android:name=".su.SuPromptActivity"
             android:exported="false"
+            android:launchMode="singleInstance"
             android:excludeFromRecents="true"
             android:theme="@style/Theme.APatch.SuPrompt" />
 

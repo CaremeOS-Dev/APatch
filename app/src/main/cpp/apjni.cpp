@@ -23,6 +23,31 @@ jboolean nativeReady(JNIEnv *env, jobject /* this */, jstring super_key_jstr) {
     return sc_ready(super_key.get());
 }
 
+/*
+ * Ask the kernel for its current runtime superkey (SUPERCALL_SKEY_GET).
+ *
+ * On a kernel that trusts this manager's uid the supercall gate is passed even
+ * when the supplied probe key is not the real one, so this answers with the
+ * plaintext key that uid-0 processes (e.g. `apd su-prompt`) must present:
+ *  - legacy/root-hash preset: the per-boot random key, or the stored legacy key
+ *    after a hash-authenticated call reset it;
+ *  - signature-auth kernel: "su".
+ * Callers must treat an empty/null result as "unknown" and keep their fallback.
+ */
+jstring nativeGetSuperKey(JNIEnv *env, jobject /* this */, jstring super_key_jstr) {
+    ensureSuperKeyNonNull(super_key_jstr);
+
+    const auto super_key = JUTFString(env, super_key_jstr);
+    char buf[SUPERCALL_KEY_MAX_LEN] = { '\0' };
+    long rc = sc_skey_get(super_key.get(), buf, sizeof(buf));
+    if (rc < 0) {
+        LOGE("nativeGetSuperKey error: %ld", rc);
+        return nullptr;
+    }
+    buf[sizeof(buf) - 1] = '\0';
+    return env->NewStringUTF(buf);
+}
+
 jlong nativeKernelPatchVersion(JNIEnv *env, jobject /* this */, jstring super_key_jstr) {
     ensureSuperKeyNonNull(super_key_jstr);
 
@@ -379,6 +404,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void * /*reserved*/) {
 
     const static JNINativeMethod gMethods[] = {
         {"nativeReady", "(Ljava/lang/String;)Z", reinterpret_cast<void *>(&nativeReady)},
+        {"nativeGetSuperKey", "(Ljava/lang/String;)Ljava/lang/String;", reinterpret_cast<void *>(&nativeGetSuperKey)},
         {"nativeKernelPatchVersion", "(Ljava/lang/String;)J", reinterpret_cast<void *>(&nativeKernelPatchVersion)},
         {"nativeKernelPatchBuildTime", "(Ljava/lang/String;)Ljava/lang/String;", reinterpret_cast<void *>(&nativeKernelPatchBuildTime)},
         {"nativeSu", "(Ljava/lang/String;ILjava/lang/String;)J", reinterpret_cast<void *>(&nativeSu)},

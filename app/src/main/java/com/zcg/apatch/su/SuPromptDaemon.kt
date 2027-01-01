@@ -22,7 +22,13 @@ import com.zcg.apatch.util.getRootShell
  */
 object SuPromptDaemon {
     private const val TAG = "SuPromptDaemon"
-    private const val MARKER = "apd su-prompt"
+    // Must actually occur in the daemon's cmdline:
+    //   /data/adb/apd --superkey <key> su-prompt --package <pkg> --uid <uid>
+    // The old "apd su-prompt" never matched (--superkey sits between the two
+    // words), so pkill left old daemons alive, pgrep always said "down" and
+    // restore() retried 5 times, spawning a duplicate daemon per attempt.
+    // The [s] keeps pgrep/pkill's own command line from matching the pattern.
+    private const val MARKER = "[s]u-prompt --package"
 
     /** 守护进程是否在跑。 */
     fun isRunning(): Boolean = try {
